@@ -1,0 +1,8 @@
+[
+  {"id":"shore","name":"Bờ biển buổi sớm (mẫu)","category":"beach","lat":10.345,"lng":107.092,"tags":["sea","nature","quiet"],"hours":[6,19],"visit":60,"price":null},
+  {"id":"coffee","name":"Cà phê nhìn ra biển (mẫu)","category":"cafe","lat":10.354,"lng":107.076,"tags":["sea","cafe","slow","aesthetic","quiet"],"hours":[7,17],"visit":60,"price":[45000,80000]},
+  {"id":"food","name":"Bữa trưa địa phương (mẫu)","category":"restaurant","lat":10.361,"lng":107.081,"tags":["food","local"],"hours":[10,15],"visit":60,"price":[80000,150000]},
+  {"id":"walk","name":"Lối dạo ven đồi (mẫu)","category":"park","lat":10.366,"lng":107.066,"tags":["nature","explore","quiet"],"hours":[7,18],"visit":45,"price":null},
+  {"id":"sunset","name":"Điểm ngắm chiều (mẫu)","category":"attraction","lat":10.372,"lng":107.062,"tags":["sea","nature","relax"],"hours":[14,19],"visit":60,"price":[20000,40000]},
+  {"id":"closed","name":"Quán đã đóng cửa (kiểm thử)","category":"cafe","lat":10.355,"lng":107.079,"tags":["cafe","sea"],"hours":[7,22],"visit":60,"price":[40000,70000],"businessStatus":"CLOSED_PERMANENTLY"}
+]

@@ -1,0 +1,61 @@
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+from app.errors import PlannerError
+from app.schemas import ExperienceDNA, Location, OpenWindow, Place, Price, RouteLeg, Source
+from app.providers.google_places import VN
+
+# Synthetic test data, never reported as measured road distances or live Google data.
+DISTANCE_KM = [112, 115, 116, 118, 121, 114]
+MODES = {"DRIVE": [112, 116, 118, 121, 125, 114], "TWO_WHEELER": [155, 161, 164, 170, 175, 158], "WALK": [1500, 1550, 1600, 1620, 1670, 1550]}
+PAIR_KM = [[0,3,4,6,8,2],[3,0,2,4,6,1],[4,2,0,3,5,2],[6,4,3,0,2,3],[8,6,5,2,0,5],[2,1,2,3,5,0]]
+PAIR_MIN = {"DRIVE": 3, "TWO_WHEELER": 4, "WALK": 15}
+
+
+class DemoProvider:
+    origin_id = "fixture:origin"
+
+    def __init__(self):
+        self.rows = json.loads((Path(__file__).parents[1] / "fixtures/places.json").read_text(encoding="utf-8"))
+        self.ids = [f"fixture:{p['id']}" for p in self.rows]
+
+    def validate_context(self, prefs):
+        import unicodedata
+        def plain(s):
+            return "".join(c for c in unicodedata.normalize("NFD", s.lower()) if not unicodedata.combining(c)).replace("đ", "d")
+        origin, region = plain(prefs.origin), plain(prefs.region)
+        if not any(t in origin for t in ("hcm", "ho chi minh", "sai gon")) or "vung tau" not in region:
+            raise PlannerError("DEMO_COVERAGE", "Bộ dữ liệu mẫu chỉ hỗ trợ TP.HCM → Vũng Tàu. Bật Google API để tìm vùng khác.", 422)
+
+    async def search(self, prefs):
+        self.validate_context(prefs)
+        now, start = datetime.now(VN), prefs.startAt.astimezone(VN)
+        result = []
+        for row in self.rows:
+            windows = [OpenWindow(start=(start + timedelta(days=i)).replace(hour=row["hours"][0], minute=0, second=0, microsecond=0), end=(start + timedelta(days=i)).replace(hour=row["hours"][1], minute=0, second=0, microsecond=0)) for i in range(prefs.days)]
+            price = Price(minVnd=row["price"][0], maxVnd=row["price"][1], confidence="fixture", source="fixture", fetchedAt=now) if row["price"] else Price()
+            result.append(Place(canonicalId=f"fixture:{row['id']}", name=row["name"], category=row["category"], location=Location(lat=row["lat"], lng=row["lng"]), address="Vũng Tàu · địa điểm giả lập", tags=row["tags"], businessStatus=row.get("businessStatus", "OPERATIONAL"), openingHoursQuality="UNVERIFIED", openWindows=windows, hoursFetchedAt=now, price=price, sources=[Source(provider="fixture", fetchedAt=now, status="fixture", attribution="Dữ liệu giả lập VIBE2VN")], dataStatus="fixture", visitDurationMinutes=row["visit"]))
+        return result
+
+    async def matrix(self, origins, destinations, mode, departure):
+        return {(a, b): await self.quote(a, b, mode, departure) for a in origins for b in destinations}
+
+    async def quote(self, a, b, mode, departure):
+        if a == b:
+            km, minutes = 0, 0
+        elif a == self.origin_id and b in self.ids:
+            idx = self.ids.index(b)
+            km, minutes = DISTANCE_KM[idx], MODES[mode][idx]
+        elif b == self.origin_id and a in self.ids:
+            idx = self.ids.index(a)
+            km, minutes = DISTANCE_KM[idx], MODES[mode][idx]
+        elif a in self.ids and b in self.ids:
+            km = PAIR_KM[self.ids.index(a)][self.ids.index(b)]
+            minutes = km * PAIR_MIN[mode]
+        else:
+            return RouteLeg(fromPlaceId=a, toPlaceId=b, mode=mode, departureTime=departure, source="fixture")
+        return RouteLeg(fromPlaceId=a, toPlaceId=b, mode=mode, departureTime=departure, distanceMeters=km*1000, durationSeconds=minutes*60, routeStatus="OK", source="fixture")
+
+
+def demo_dna():
+    return ExperienceDNA(scenes=["Biển", "Cà phê", "Dạo bộ"], mood=["thư giãn", "chậm rãi"], activityTags=["sea", "cafe", "nature"], aestheticTags=["quiet", "slow"], unknowns=["DNA minh họa, chưa phân tích nội dung video của bạn."], confidence=0.0)

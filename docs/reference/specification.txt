@@ -1,0 +1,792 @@
+﻿VIBE2VN — TECHNICAL DESIGN V4
+Operational Trip Planner | Google Places + Routes + Foody (nguồn bổ sung) | FE + BE, không Database
+Bản cập nhật V4: Google Maps cung cấp điều kiện hoạt động của địa điểm, giờ mở cửa tại thời điểm dự kiến ghé, quãng đường và thời gian giữa các điểm; AI Planner tối ưu và kiểm tra tính khả thi thay vì chỉ chấm điểm review/giá.
+1. Quyết định kiến trúc
+Dùng Real-time Place Data Pool ở backend: mỗi lần người dùng yêu cầu tìm trải nghiệm, backend gom dữ liệu từ nhiều provider song song, chuẩn hóa thành một dạng Place, gộp trùng, kiểm tra điều kiện và đưa cho Recommendation Engine. Pool này là bộ tổng hợp dữ liệu theo request, KHÔNG phải database.
+Google Maps không được crawl HTML để xây kho dữ liệu. Dùng API Google Places/Photo/Routes được cấp quyền, field mask và attribution. Foody là nguồn bổ sung ưu tiên đồ ăn; chỉ triển khai crawler/connector lấy dữ liệu tự động sau khi xác nhận có quyền sử dụng. Đây là điều kiện triển khai, không phải lý do loại bỏ mô hình pool.
+Nguồn
+Cách kết nối MVP
+Dữ liệu dùng
+Trạng thái
+Google Places (New)
+Text/Nearby Search, Place Details, Place Photos
+Tên, vị trí, ảnh, rating/count, review tối đa 5, khung giá nếu có
+LIVE khi có API key và billing
+Google Routes API
+Compute Routes, Route Matrix khi phù hợp
+Khoảng cách đường bộ và thời gian theo phương tiện
+LIVE khi hỗ trợ khu vực/phương tiện
+Foody.vn
+Provider plugin: official feed/đối tác hoặc crawler được cho phép
+Quán ăn, giá tham khảo, hình ảnh, review được cấp phép
+TẮT mặc định nếu chưa có quyền
+Local fixtures
+File JSON nhỏ để test/fallback
+Dữ liệu demo có nhãn MOCK
+Chỉ dùng khi thiếu nguồn live
+
+2. Luồng người dùng và thời điểm truy xuất dữ liệu
+FE: tải video + nhập xuất phát, phạm vi km, ngân sách, địa điểm,
+    số ngày, phương tiện, trọng số, ô mong muốn riêng
+  -> POST /api/trips/generate (multipart video + JSON preferences)
+BE: validate điều kiện cứng, resolve địa điểm
+  -> Video Analyzer (vision adapter) -> Experience DNA
+  -> SearchPlanner (loại hình + tâm vùng + bán kính + keywords)
+  -> PlacePool.collect() [Google Places || Foody (nếu được phép)]
+  -> Normalize + deduplicate + quality-check + attribution
+  -> Routes API: lọc km đường bộ từ origin (hard constraint)
+  -> Filter must-visit, avoid, budget-hard nếu người dùng chọn
+  -> Rank theo Vibe DNA + trọng số + giá + review + gần tuyến
+  -> Trip Planner -> kết quả + sources/freshness/coverage
+  -> FE hiển thị và cho phép replan
+
+3. Place Data Pool cần được tổ chức như thế nào?
+Module
+Chức năng
+Trả về
+SearchPlanner
+Từ DNA và preferences chọn 2–4 loại truy vấn, keywords và vùng địa lý
+SearchPlan[] có vùng, category, query, limit
+GooglePlacesProvider
+Gọi API chính thức; lấy Place ID, địa chỉ, ảnh, rating, review hạn chế, mức giá nếu có
+ProviderPlace[] kèm nguồn
+FoodyProvider
+Gọi feed/connector được cấp phép, crawl nếu thỏa thuận cho phép
+ProviderPlace[] kèm điều kiện quyền sử dụng
+GoogleRoutesProvider
+Tính km đường bộ và ETA từ origin đến ứng viên / các chặng
+RouteQuote[] kèm mode, fetchedAt
+Pool Orchestrator
+async gather, timeout, concurrency cap, retries/backoff, partial results
+CollectionResult[] + errors
+Place Normalizer
+Chuẩn hóa category, giá, đơn vị VND, rating, coord; giữ nguồn gốc
+NormalizedPlace[]
+Entity Resolver
+Gộp duplicate bằng placeId/provider ID, normalized name, vị trí và địa chỉ
+Place[] + sources[]
+Quality Gate
+Gỡ item thiếu định danh/vị trí; xử lý giá rỗng/review thiếu, nhãn tin cậy
+Places phù hợp để ranking
+Recommendation Engine
+Hard filter sau route; xếp theo trọng số; giải thích sự tương đồng
+Candidates + reason
+Trip Planner
+Xếp thứ tự điểm, chi phí min/max, route legs; cho replan stateless
+Trip v1/v2
+
+4. Quy tắc real-time không DB
+Pool chỉ tồn tại trong vòng đời request. Dùng asyncio task group / asyncio.gather; mỗi provider timeout riêng và có cơ chế trả partial nếu một nguồn lỗi.
+Giới hạn đồng thời 3–5 requests/provider tùy quota; có retry lỗi 429, 5xx với exponential backoff, nhưng không spam request.
+Không lưu lại ảnh, review hoặc raw Google Maps Content vào kho để dùng sau nếu không được điều khoản cho phép. Place ID có quy định riêng về lưu trữ; tôn trọng điều khoản từng dịch vụ.
+Nếu dùng cache ngắn trong RAM, chỉ cache những trường và khoảng thời gian được phép; không mặc định cho phép cache toàn bộ nội dung Google.
+Không coi giá trên Google/Foody là giá đặt dịch vụ thực tế nếu không có báo giá ngày cụ thể. Khi không có dữ liệu, hiển thị “chưa có giá” và tách ngân sách ước tính.
+Nếu Foody tạm không trả dữ liệu, vẫn dùng Google; nếu Google lỗi, cung cấp kết quả partial hoặc fixture với nhãn rõ. Không báo “dữ liệu real-time” khi là mock.
+5. Contract dữ liệu chuẩn hóa
+{
+  "canonicalId": "google:ChIJ...",
+  "name": "Tên địa điểm",
+  "category": "restaurant | cafe | beach | attraction | stay",
+  "location": {"lat": 10.3, "lng": 107.1},
+  "address": "...",
+  "photos": [{"url": "provider-authorized-url",
+               "attribution": "...", "provider": "google"}],
+  "rating": {"value": 4.4, "count": 220, "provider": "google"},
+  "reviewHighlights": [{"summary":"...", "sourceUrl":"..."}],
+  "price": {"minVnd": null,"maxVnd": null,
+            "unit": "person", "confidence":"unknown"},
+  "distanceFromOrigin": {"meters": 113000,
+                         "mode": "TWO_WHEELER",
+                         "provider": "google_routes"},
+  "sources": [{"provider":"google_places", "fetchedAt":"..."}],
+  "dataStatus": "live | partial | fixture"
+}
+
+Không chép dữ liệu Google sang schema này rồi lưu vĩnh viễn; đây là cấu trúc trả kết quả tạm cho một request/hiển thị theo điều khoản provider. Phân tích AI chỉ sử dụng dữ liệu mà nguồn cho phép dùng cho mục đích đó; đặc biệt không sử dụng Google Maps Content để huấn luyện hoặc phát triển mô hình AI ngoài phạm vi cho phép.
+6. API của VIBE2VN
+Method
+Đường dẫn
+Chức năng
+POST
+/api/trips/generate
+Nhận video + preferences, chạy pipeline tổng hợp + gợi ý trip
+POST
+/api/places/search
+Nhận context, keywords, region và lấy candidate pool có nguồn
+GET
+/api/places/{provider}/{id}
+Lấy chi tiết được phép từ provider tương ứng
+POST
+/api/routes/estimate
+Khoảng cách và ETA theo phương tiện / chế độ
+POST
+/api/trips/replan
+Nhận whole-plan + action; tính lại, trả Vn+1; không DB
+GET
+/api/providers/status
+Các provider có key/được phép/khả dụng hay không
+
+7. Mô hình lấy dữ liệu song song
+async def collect_pool(search_plan, context):
+    providers = [google_places]
+    if foody.is_authorized_and_enabled():
+        providers.append(foody)
+    # Provider calls are bounded by timeout, quotas and semaphore.
+    results = await collect_partial_results(providers, search_plan)
+    merged = dedupe(normalize(results.places))
+    routed = await routes.enrich_allowed_candidates(
+        merged, context.origin, context.travel_mode)
+    valid = [p for p in routed if p.route_km is not None
+             and p.route_km <= context.max_one_way_km]
+    # Must-visit constraints validated here; unknown routes are not
+    # silently treated as <= max km.
+    return rank(valid, context.experience_dna, context.weights)
+
+8. Foody Provider: thiết kế có crawler nhưng không mặc định kích hoạt
+Foody có trang điều khoản và thỏa thuận sử dụng hạn chế sao chép, khai thác nội dung. Do đó plugin sẽ có interface crawler nhưng flag FOODY_ENABLED=false cho đến khi được phép dùng nguồn/đối tác. Cần kiểm tra robots.txt trước khi chạy và tuân thủ cả điều khoản; robots.txt không phải giấy phép sử dụng dữ liệu.
+Adapter interface: search_food(region, query, radius, limit) -> normalized Place[], metadata fetchedAt và sourceUrl.
+Nếu được chấp thuận crawl: chạy qua HTTP client với user agent minh bạch, robots checker, low concurrency, backoff và không vượt cơ chế truy cập.
+HTML parser có bộ selectors được kiểm thử; khi layout đổi, đánh dấu provider DEGRADED và trả partial chứ không trả kết quả sai.
+Tách danh tính quán khi xuất hiện trên cả Google/Foody: so khớp tên, địa chỉ và tọa độ; nếu mơ hồ giữ hai mục riêng.
+Không lấy/trích dẫn ảnh và review nếu không có quyền. Nguồn Foody nên bổ sung deep link xem chi tiết trong trường hợp không có license.
+9. Các trạng thái UI phải hiển thị
+Trạng thái
+Ví dụ hiển thị
+LIVE
+“Dữ liệu Google Places vừa truy vấn”; có tên nguồn và attribution
+PARTIAL
+“Đang dùng Google; nguồn Foody tạm không có dữ liệu/đang chờ quyền truy cập”
+STALE
+“Thông tin giá kiểm tra lần cuối ngày ...; chỉ tham khảo”
+MOCK
+“Dữ liệu minh họa cho demo, không phải kết quả truy xuất trực tiếp”
+NO_ROUTE
+“Chưa xác minh được quãng đường bằng phương tiện đã chọn”
+NO_PRICE
+“Chưa có giá tham khảo; không tính trong tổng”
+
+10. Test và thứ tự triển khai trong 5 ngày
+Ngày
+Kết quả tối thiểu
+22/11
+Chốt API contract, Google Cloud billing/key, giới hạn ngân sách API, permission Foody, video demo, form đầu vào.
+23/11
+GooglePlacesProvider: search/details/photo + normalized JSON; FE hiển thị danh sách địa điểm live.
+24/11
+GoogleRoutesProvider: lọc khoảng cách đường bộ; AI video -> ExperienceDNA; score với context.
+25/11
+Orchestrator async, dedupe, partial failures; replan V1/V2; optional Foody adapter được cấp quyền.
+26/11
+Integration tests, quota/timeouts, UX provenance, fallback, rehearsal demo.
+
+Test
+Điều phải đúng
+TP.HCM, tối đa 150km
+Không hiển thị candidate Hà Nội nếu không đáp ứng km đường bộ.
+Must visit ngoài giới hạn
+Trả conflict; không tự bỏ điểm bắt buộc.
+Foody chưa được bật
+Pool vẫn chạy bằng Google, UI ghi rõ provider.
+Google API 429
+Giới hạn retry, graceful partial/error, không giả dữ liệu live.
+Hai provider cùng một quán
+Dedupe khi có bằng chứng; giữ provenance từng nguồn.
+Không có giá
+Không hiển thị 0đ thay cho unknown.
+Đổi xe máy/ô tô
+Yêu cầu định tuyến lại đúng mode; không reuse ETA từ mode cũ.
+AI trả sai tên quán
+Resolver đối chiếu provider ID; không để hallucination vào itinerary.
+
+11. Điều khoản và tài liệu chính thức dùng để xác minh
+Google Places API (New): https://developers.google.com/maps/documentation/places/web-service/place-details
+Google Place Photos: https://developers.google.com/maps/documentation/places/web-service/place-photos
+Google Places policies: https://developers.google.com/maps/documentation/places/web-service/policies
+Google Maps Platform terms: https://cloud.google.com/maps-platform/terms/
+Foody Quy định sử dụng: https://www.foody.vn/dieu-khoan-su-dung
+Foody thỏa thuận MXH: https://www.foody.vn/thoa-thuan-su-dung
+Ghi chú kiểm chứng: Google chỉ trả tối đa 5 review qua Place Details; có ảnh qua Place Photos nếu dùng đúng API/attribution. Với Foody, chưa xác nhận API chính thức mở cho ứng dụng bên thứ ba. Bên thứ ba có sản phẩm scraper không có nghĩa Foody cho phép tái sử dụng dữ liệu.
+12. Definition of Done
+Có thể nhập video và toàn bộ nhu cầu trong cùng request, hệ thống không đề xuất trước khi biết phạm vi địa lý.
+Google Places live trả địa điểm, ảnh/rating có nguồn; nếu thiếu key, thông báo thật.
+Routes API live lọc km một chiều; UNKNOWN route phải được xử lý cẩn thận.
+Pool thu thập song song, timeout, dedupe, source metadata và graceful partial.
+Foody là provider riêng; nếu chưa được cấp quyền thì không âm thầm crawl.
+Ranking theo video+trọng số chỉ chạy sau hard filter.
+Có itinerary + cost provenance + replan stateless V2.
+Không có database, Redis hoặc server storage dài hạn; FE giữ state; backend không lưu người dùng.
+Mọi thông tin minh họa được gắn nhãn, không nhầm thành dữ liệu real-time.
+13. Cập nhật V4 – Google Maps là dữ liệu vận hành của Planner
+PHẦN 13–20 THAY THẾ mọi cách hiểu cũ rằng Google Maps chỉ dùng để lấy ảnh, giá và review. AI Planner phải có một bước Feasibility Engine kiểm tra các điều kiện vận hành trước khi chốt lịch trình. Phần V3 về Real-time Data Pool vẫn giữ; V4 mở rộng trách nhiệm Google Place Details, Routes Matrix và tối ưu theo giờ đến dự kiến.
+13.1. Vai trò của từng nguồn
+Nguồn
+Dữ liệu
+Tác dụng trong Planner
+Google Places (New)
+ID, tọa độ, businessStatus, currentOpeningHours, regularOpeningHours, rating, review count, ảnh, priceLevel/priceRange khi có
+Kiểm tra nơi có hoạt động hay không, giờ có thể ghé, mức độ phù hợp và nguồn thông tin.
+Google Routes (Compute Route Matrix)
+distanceMeters, duration, staticDuration, condition, status, routingPreference, departureTime
+Lập ma trận thời gian/quãng đường giữa cặp điểm, dự báo giờ đến, nhận biết route không có, tối ưu thứ tự.
+Google Routes (Compute Routes)
+Một tuyến theo thứ tự điểm đã chọn, các chặng, polyline/waypoints theo field mask
+Xác nhận tuyến cuối và hiển thị quãng đường/tổng thời gian.
+Foody Provider (chỉ khi được phép)
+Các thông tin ăn uống, menu/giá, bài đánh giá, nguồn, thời điểm cập nhật
+Bổ sung dữ liệu nhà hàng; không ghi đè businessStatus/giờ hoạt động của Google nếu dữ liệu Foody không được xác minh.
+LLM/AI Planner
+Experience DNA, sở thích, hard constraints, candidate đã xác minh, travel matrix, open windows
+Đề xuất cấu trúc trải nghiệm và giải thích tradeoff. Không tự bịa ETA, giờ mở cửa, địa chỉ hay giá.
+
+13.2. Ba trạng thái giờ mở cửa PHẢI tách riêng
+Trường
+Ý nghĩa
+Cách dùng
+businessStatus
+OPERATIONAL / CLOSED_TEMPORARILY / CLOSED_PERMANENTLY / FUTURE_OPENING
+Chặn điểm đóng cửa vĩnh viễn; điểm đóng tạm thời cần loại hoặc cảnh báo cho lịch trình.
+openNow (suy từ hours.openNow khi có)
+Hiện tại đang mở hay đóng
+Chỉ phù hợp nếu người dùng dự định ghé ngay bây giờ.
+openAtPlannedArrival (backend tự tính)
+Có mở tại ngày-giờ người dùng dự kiến ghé, cho khoảng thời gian tham quan?
+Trường quan trọng để Planner có/không chọn điểm cho slot.
+openingHoursQuality
+CURRENT_NEXT_7_DAYS / REGULAR_ONLY / MISSING / UNVERIFIED
+Phân biệt lịch có xét ngoại lệ và giờ lịch thông thường; tránh đảm bảo sai cho chuyến đi tương lai.
+
+currentOpeningHours mô tả khoảng 7 ngày tới, bao gồm những thay đổi giờ đặc biệt mà Google có dữ liệu. Với chuyến đi nằm ngoài khoảng này, chỉ có thể dự kiến bằng regularOpeningHours và phải đánh dấu cần kiểm tra lại. Thông tin giờ mở cửa thiếu hoặc đã cũ thì không được kết luận là đang mở.
+14. Chuỗi xử lý chuẩn: Video + Nhu cầu → Candidate → Dữ liệu sống → Feasibility → Trip
+[1] FE gửi video + origin + ngày khởi hành + maxKm + region + budget
+    + phương tiện + weights + mong muốn + mustVisit
+[2] BE phân tích video -> ExperienceDNA (không tự phát minh POI)
+[3] Discover places trong phạm vi/hard constraints bằng Google Places
+[4] Stage A: dữ liệu nhẹ: id, location, primaryType, businessStatus
+[5] RouteMatrix: origin -> candidates; loại ngoài maxKm theo đường thực
+[6] Ranking sơ bộ: vibe, sở thích, khoảng cách, ngân sách
+[7] Stage B: chỉ top N POI lấy Place Details mở rộng:
+    currentOpeningHours / regularOpeningHours / reviews / photos
+[8] FoodyAdapter bổ sung quán ăn và giá nếu có quyền, provenance rõ
+[9] Matrix giữa các POI top N theo phương tiện và departureTime
+[10] Planner tạo thử day plan -> ETA -> kiểm giờ mở/đóng cho từng stop
+[11] Repair: đổi thứ tự, thay quán, thay slot, giảm điểm nếu không khả thi
+[12] Verify cuối: route + ETA + visit duration + buffer + chi phí
+[13] Trả trip, warnings, provider sources, confidence về FE
+
+Không gọi Place Details đắt tiền cho toàn bộ 200 kết quả. Nên phân tầng field mask và chỉ hydrate chi tiết 10–20 POI tốt nhất. Với 5–8 điểm đi, route matrix có thể dùng để đánh giá thứ tự; giới hạn phần tử và billing phải kiểm tra trước khi gọi.
+15. Schema dữ liệu vận hành: PlaceOperationalSnapshot
+{
+  "placeId": "google:PLACE_ID",
+  "name": "Tên địa điểm",
+  "location": {"lat": 10.0, "lng": 106.0},
+  "businessStatus": "OPERATIONAL",
+  "openNow": true,
+  "openingHoursQuality": "CURRENT_NEXT_7_DAYS",
+  "openWindows": [
+    {"start": "2026-11-23T08:00:00+07:00",
+     "end": "2026-11-23T18:00:00+07:00"}
+  ],
+  "timezone": "Asia/Ho_Chi_Minh",
+  "hoursFetchedAt": "2026-11-22T14:00:00+07:00",
+  "rating": 4.4,
+  "ratingCount": 120,
+  "price": {"value": null, "unit": null, "source": "unavailable"},
+  "photos": [{"ref":"provider-photo-name","attributions":[]}],
+  "source": {"provider":"google_places","live":true},
+  "foody": {"status":"unavailable_or_not_authorized"}
+}
+
+Đây là contract minh họa, không phải response gốc của Google. Cần map các trường ở backend; nếu thiếu trường thì null. “openAtPlannedArrival” KHÔNG do Google trả trực tiếp mà phải tính từ openWindows và lịch trình. Với địa điểm mở qua đêm, tính bằng khoảng timestamp thật, không chỉ so sánh giờ HH:MM.
+15.1. Schema RouteLeg và PlanStop
+RouteLeg = {
+  "fromPlaceId":"A", "toPlaceId":"B", "mode":"DRIVE",
+  "departureTime":"2026-11-23T15:40:00+07:00",
+  "distanceMeters":3200, "durationSeconds":780,
+  "trafficAware":true, "routeStatus":"OK",
+  "source":"google_routes", "fallbackInfo":null
+}
+PlanStop = {
+  "placeId":"B", "arriveAt":"2026-11-23T15:53:00+07:00",
+  "visitDurationMinutes":65, "departAt":"2026-11-23T16:58:00+07:00",
+  "openAtArrival":true, "openForFullVisit":true,
+  "locked":false, "issues":[]
+}
+
+16. Feasibility Engine – kiểm lịch trình THẬT, không chỉ xếp hạng vibe
+16.1. Quy tắc hard constraints
+Không đi ngoài maxOneWayKm theo QUÃNG ĐƯỜNG ĐƯỜNG BỘ từ điểm xuất phát (không lấy khoảng cách chim bay để áp giới hạn).
+Không xếp điểm CLOSED_PERMANENTLY; CLOSED_TEMPORARILY không được coi như đang hoạt động.
+Phải đảm bảo một điểm có thời gian mở đủ cho toàn bộ thời lượng tham quan (không chỉ còn mở lúc bước vào).
+Must-visit được giữ; nếu không khả thi vì giờ hoặc khoảng cách, hỏi người dùng đổi ngày/giờ hoặc nới giới hạn, không âm thầm bỏ.
+Không trùng lịch: thời gian đến điểm kế tiếp >= giờ rời điểm trước + thời gian RouteLeg + buffer.
+Không sử dụng tính toán “đi xe máy” bằng ma trận DRIVE. Nếu TWO_WHEELER không được hỗ trợ, trả cảnh báo/không có ETA cho phương tiện đã chọn.
+Tính timezone theo địa phương của điểm đến, lưu ISO 8601 có offset (+07:00 với Việt Nam).
+Giá thiếu = unknown, không phải 0 đồng. Giá từ Foody hoặc Maps phải có nguồn và thời điểm xác minh.
+16.2. Thuật toán tạo lịch và kiểm giờ
+def schedule_day(ordered_places, start_at, mode):
+    current_time = start_at
+    current_location = day_origin
+    slots = []
+    for place in ordered_places:
+        leg = routes.quote(current_location, place.location,
+                           mode=mode, departure_time=current_time)
+        if not leg.available:
+            return Conflict("NO_ROUTE", place.id)
+        arrive = current_time + leg.duration + TRANSFER_BUFFER
+        visit = place.recommended_visit_duration
+        open_window = get_open_window_covering(place, arrive, arrive+visit)
+        if not open_window:
+            alternative = find_later_open_slot(place, arrive, visit)
+            if alternative:
+                arrive = alternative.start
+            elif place.locked:
+                return Conflict("LOCKED_PLACE_CLOSED_AT_ARRIVAL", place.id)
+            else:
+                return RepairSuggestion("REORDER_OR_REPLACE", place.id)
+        depart = arrive + visit
+        slots.append({"place":place.id,"arrive":arrive,"depart":depart,
+                      "leg":leg, "hoursSource":place.openingHoursQuality})
+        current_location, current_time = place.location, depart
+    return validate_day_bounds_and_budget(slots)
+
+Ví dụ minh họa: rời A lúc 15:40, Google Routes trả 13 phút để tới B, cộng buffer 5 phút => tới 15:58. Nếu B đóng cửa lúc 16:30 và cần tham quan 60 phút thì KHÔNG được xếp B, dù B vẫn “openNow” tại lúc truy vấn. Planner cần đưa B lên trước hoặc thay B bằng C.
+16.3. Fine-tuning: điểm số chỉ sau khi đã khả thi
+feasible(route) = all(stops_open_during_visit)     and all(route_legs_available)     and no_time_conflict     and all_locked_stops_present
+
+utility(route) = sum(place.vibe_score * preference_weights)   - lambda1 * total_travel_minutes   - lambda2 * total_detour_minutes   - lambda3 * estimated_budget_overrun   - lambda4 * excessive_daily_activity
+
+# Step 1: filter feasible schedules.
+# Step 2: maximize utility among feasible schedules.
+# Step 3: explain tradeoffs before user accepts.
+
+Nên dùng heuristic thực dụng trong 5 ngày: greedy/nearest-neighbor + swap 2 điểm + thay thế POI; không cần train mô hình tối ưu hóa riêng. LLM đóng vai trò đề xuất mục tiêu/tradeoff và giải thích kết quả, còn thuật toán và dữ liệu API quyết định lịch có hợp lệ không.
+17. Google Routes: ma trận cặp điểm và cập nhật giờ di chuyển
+Nhiệm vụ
+API/Method
+Cần dùng khi nào
+Lọc theo phạm vi từ TP.HCM
+computeRouteMatrix(origin x POI)
+Trước matching; loại POI ngoài maxOneWayKm bằng distanceMeters.
+Tính độ gần tuyến/chi phí đổi địa điểm
+computeRouteMatrix(POI_i x POI_j)
+Trước planner và khi thay một điểm.
+Xác nhận tuyến cuối
+computeRoutes(waypoints theo thứ tự)
+Sau planner chốt lịch, có tổng km và polyline nếu hỗ trợ.
+Dự báo thời gian theo giờ xuất phát
+departureTime + routingPreference phù hợp
+Khi người dùng chọn ngày/giờ; giờ đi lại có thể phụ thuộc giao thông.
+Đổi xe máy ↔ ô tô
+travelMode TWO_WHEELER ↔ DRIVE
+Tính lại toàn bộ chặng bị tác động; kiểm tra mode/coverage.
+
+Compute Route Matrix trả duration và distanceMeters cho từng cặp. `TRAFFIC_AWARE` có thể tính yếu tố giao thông; `TRAFFIC_AWARE_OPTIMAL` có điều kiện và giới hạn riêng. Trường trafficModel chỉ dùng với DRIVE + TRAFFIC_AWARE_OPTIMAL. Không gán thuộc tính “giao thông real-time” cho mọi chế độ hoặc ngày tương lai; cần phân biệt dữ liệu dự báo và quan trắc hiện thời.
+POST https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix
+X-Goog-Api-Key: <SERVER_SIDE_API_KEY>
+X-Goog-FieldMask: originIndex,destinationIndex,status,condition,
+                  distanceMeters,duration,staticDuration,fallbackInfo
+{
+  "origins": [{"waypoint":{"placeId":"GOOGLE_PLACE_ID_A"}}],
+  "destinations": [{"waypoint":{"placeId":"GOOGLE_PLACE_ID_B"}}],
+  "travelMode":"DRIVE",
+  "routingPreference":"TRAFFIC_AWARE",
+  "departureTime":"2026-11-23T15:40:00+07:00"
+}
+
+Mã request minh họa hợp đồng, cần xử lý response dạng các phần tử matrix, kiểm tra status và condition của từng cặp. Giới hạn matrix theo docs và chi phí theo số phần tử; dùng top N và chia batch hợp lý.
+18. Place Details: open now khác open at scheduled time
+GET https://places.googleapis.com/v1/places/GOOGLE_PLACE_ID
+X-Goog-Api-Key: <SERVER_SIDE_API_KEY>
+X-Goog-FieldMask: id,displayName,location,businessStatus,
+  currentOpeningHours,regularOpeningHours,rating,userRatingCount,
+  priceLevel,priceRange,photos,googleMapsUri
+
+Phải kiểm tra field mask và SKU billing trước khi bật request trên tài khoản thật. `businessStatus=OPERATIONAL` chỉ nói doanh nghiệp hoạt động, KHÔNG có nghĩa đang mở bây giờ. `currentOpeningHours.openNow` là hiện tại; lập lịch tương lai phải dùng periods/khung giờ có offset và special days tương ứng. Nếu chuyến đi quá xa ngày hiện tại hoặc thiếu thông tin, hiển thị “giờ tham khảo – cần xác nhận”.
+19. API VIBE2VN mở rộng cho operational planner (không DB)
+API
+Request
+Response
+POST /api/analyze-and-plan
+video + origin, maxKm, date/time, days, mode, budget, weights, wishes
+DNA + candidate theo vùng + PlaceOperationalSnapshot + plan V1 đã check giờ/route + warnings.
+POST /api/places/enrich
+placeIds[], visitDate, timezone
+Business status, giờ mở/đóng, rating/ảnh/price nếu có; nguồn; fetchedAt.
+POST /api/routes/matrix
+origins[], destinations[], mode, departureTime
+Distance/duration/status/provenance từng cặp; partial errors.
+POST /api/trips/preview
+candidateIds[], constraints, startTime, mode
+Feasibility, slots, conflict/repair suggestions, estimated cost.
+POST /api/replan
+plan + natural-language change hoặc typed ops
+Chỉ phần thay đổi, fresh hours/routes, version N+1, diff + warnings.
+
+MVP nên giữ `POST /api/analyze-and-plan` làm endpoint orchestration chính; các endpoint enrich/routes/preview là internal/API hỗ trợ dev và kiểm thử. Không cần database: FE gửi plan hiện tại ở mỗi lần replan; backend xử lý stateless và trả version mới. Nếu dùng cache RAM ngắn phải tuân thủ giới hạn caching của Google.
+19.1. Response bắt buộc để FE giải thích vì sao AI đổi lịch
+{
+  "itineraryVersion": 2,
+  "changes": [
+    {"type":"reorder", "placeId":"B", "from":"16:00", "to":"10:00",
+     "reason":"Địa điểm B không còn đủ thời gian tham quan trước khi đóng cửa"},
+    {"type":"replace", "fromPlaceId":"A", "toPlaceId":"C",
+     "reason":"Giảm thời gian đi vòng, C còn mở vào thời điểm dự kiến ghé"}
+  ],
+  "totals": {"travelMinutes":115,"distanceKm":27.8,
+             "costVndRange":null},
+  "warnings": ["Giá tham khảo, chưa bao gồm khoản chưa biết"],
+  "sources": {"hours":"google_places", "routing":"google_routes",
+              "food":"foody_if_authorized"}
+}
+
+20. Kiểm thử bắt buộc và tiêu chí hoàn thành V4
+Test case
+Expected
+T1. POI A openNow=true nhưng đóng lúc 16:30, ETA 16:10, visit 60 phút
+Không xếp A ở khung đó; move/replacement/conflict.
+T2. Địa điểm OPERATIONAL nhưng không có hours
+Gắn UNKNOWN_HOURS, không khẳng định mở cửa.
+T3. CLOSED_PERMANENTLY trong pool
+Không được đề xuất như điểm tham quan hoạt động.
+T4. POI B cùng vibe nhưng đi vòng 45 phút
+Planner có thể thay bằng POI C thuận đường; giải thích tradeoff.
+T5. Đổi ô tô -> xe máy
+Recompute route legs với TWO_WHEELER; fallback cảnh báo nếu provider không hỗ trợ.
+T6. User bắt buộc ghé điểm đang đóng vào ngày đã chọn
+Trả constraint conflict; gợi ý đổi giờ/ngày, không xóa locked.
+T7. Chuyến đi sau 30 ngày
+Giờ mở thường lệ = provisional, cần check lại gần ngày đi.
+T8. RouteMatrix thiếu một chặng
+Không gán duration=0; preview đánh dấu route missing.
+T9. Google Places trả reviews/price missing
+Không giả rating/giá; minh bạch thông tin còn thiếu.
+T10. Foody chưa được cấp phép/không khả dụng
+Google planner vẫn chạy; Foody adapter báo unavailable rõ ràng.
+
+20.1. Ưu tiên code theo deadline 26/11
+Ngày 22–23: Google Places search + details minimal fields, Google Routes Matrix, API key/quota/billing, normalize place and route data.
+Ngày 24: Feasibility engine theo ngày-giờ, kiểm tra openWindows, tính ETA và duration, trả conflicts.
+Ngày 25: Route ordering + repair/replan khi đổi quán/đổi xe; FE so sánh V1/V2, lý do điều chỉnh.
+Ngày 26: Test hai case quan trọng: quán đóng trước giờ đến và POI gây đi vòng xa; chuẩn bị fallback khi API chậm/quota hết.
+20.2. Tài liệu tham khảo chính thức
+Google Place Details (New): https://developers.google.com/maps/documentation/places/web-service/place-details
+Place resource fields/business status/opening hours: https://developers.google.com/maps/documentation/places/web-service/reference/rest/v1/places
+Routes Compute Route Matrix: https://developers.google.com/maps/documentation/routes/compute_route_matrix
+Routes API reference: https://developers.google.com/maps/documentation/routes/reference/rest/v2/TopLevel/computeRouteMatrix
+Routes TWO_WHEELER caveats: https://developers.google.com/maps/documentation/routes/route_two_wheel
+Foody.vn sử dụng theo nguồn được phép/quan hệ đối tác; không mặc định crawl nếu chưa có quyền.
+ĐIỂM CHỐT V4: Recommendation xác định NƠI phù hợp; Operational Planner xác định KHI NÀO, ĐI ĐƯỜNG NÀO, ĐI ĐƯỢC KHÔNG, và ĐỔI THẾ NÀO khi lịch trình không khả thi.
+
+21. Kiến trúc sơ đồ khối: input → mô hình → API → output
+Phần này trả lời trực tiếp 4 câu hỏi trước khi code: (1) người dùng gửi đầu vào gì, (2) dữ liệu đi qua những khối nào, (3) đâu là mô hình AI và đâu chỉ là API/thuật toán, (4) mỗi khối trả dữ liệu gì cho khối tiếp theo. Luồng vẫn giữ kiến trúc FE + BE, không database.
+
+Hình 1. Sơ đồ khối VIBE2VN. Các khối màu tím là mô hình AI; các khối còn lại là xử lý backend hoặc dịch vụ dữ liệu.
+21.1. Các khối có input và output cụ thể
+Khối
+Input
+Xử lý / mô hình
+Output JSON dùng cho khối sau
+FE – Form
+File video; origin, maxKm, thời gian, phương tiện, ngân sách, weights, wishes, must-visit
+React/TypeScript gửi multipart tới FastAPI.
+Video file + Preferences schema
+A. Video Understanding
+6–12 ảnh trích từ video
+FFmpeg (không phải AI) + Vision LLM, ví dụ GPT-4.1 mini; JSON Schema/Pydantic.
+ExperienceDNA: scenes, mood, activityTags, aestheticTags, unknowns
+B. Intent Parsing
+Mong muốn riêng + trường form
+LLM văn bản hoặc rule-based; phân loại hard / soft, không tạo ID địa điểm.
+Constraints: mustVisit, avoid, transport, softTags, unresolvedPlaceNames
+C. Geo Filter
+Origin, maxKm, vùng muốn đến, phương tiện
+Geocoding / Route Matrix + Python rules; CHẠY TRƯỚC ranking.
+AllowedRegions + hard conflicts
+D. Place Data Pool
+AllowedRegions + từ khóa trải nghiệm
+Google Places Search/Details/Photos; Foody adapter chỉ khi có quyền.
+PlaceSnapshot[]: placeId, lat/lng, giờ, rating, review, ảnh, priceLevel
+E. Experience Matching
+DNA + constraints + PlaceSnapshot[]
+Code score theo trọng số; có thể dùng embeddings/LLM làm đặc trưng, không cho tạo địa điểm.
+RankedCandidates[] có reason + scoreBreakdown
+F. Operational Data
+Top candidates, ngày/giờ, mode
+Google Routes Compute Route Matrix + Place Details opening hours.
+RouteMatrix + visitWindows + status/conflicts
+G. Trip Optimizer
+Candidates + times + routes + hard constraints
+Heuristic/OR-Tools tùy chọn; tính thời gian, giờ mở, chi phí; LLM giải thích sau.
+ItineraryV1/V2: stops, ETAs, legMinutes, costs, warnings
+Output – FE
+Itinerary JSON + evidence
+Render timeline, map, ảnh, lý do, so sánh phiên bản.
+Giao diện tương tác cho người dùng
+
+22. Cần dùng những mô hình AI nào?
+Không cần 7 mô hình khác nhau. Cho prototype, một mô hình đa phương thức có khả năng đọc ảnh và xử lý văn bản có thể đảm nhiệm cả A và B. Gọi cùng một API với prompt/schema khác nhau là đủ. Đề xuất triển khai cụ thể:
+Nhiệm vụ
+Đề xuất MVP
+Có cần huấn luyện riêng?
+Giải thích
+Đọc vibe video
+GPT-4.1 mini (image input) hoặc model vision hiện được tài khoản API hỗ trợ
+Không
+FFmpeg lấy frame; gửi ảnh và prompt; model trả ExperienceDNA JSON. Kiểm tra model/giá/quota khi triển khai.
+Hiểu mong muốn
+Dùng cùng model text + Structured Outputs, hoặc rule-based cho câu đơn giản
+Không
+Parse “đi xe máy”, “nhất định ghé”, “không đến”, “ưu tiên giá rẻ”.
+Tìm nơi giống video
+Python weighted similarity + tag/embedding; không nhất thiết LLM
+Không
+Chỉ xếp hạng POI do Places trả về, bảo đảm không bịa địa điểm.
+Lập kế hoạch khả thi
+Python rule engine + heuristic; có thể OR-Tools
+Không
+Điều kiện giờ mở, thời gian di chuyển và ngân sách cần kiểm tra bằng code.
+Giải thích lịch trình
+Text LLM tùy chọn; template dễ kiểm chứng là đủ
+Không
+Chỉ mô tả kết quả solver; không sửa số liệu route/giá.
+Lấy review, ảnh, giờ mở
+Google Places API, KHÔNG PHẢI mô hình AI
+Không
+Đây là nguồn dữ liệu, không phải suy luận LLM.
+Khoảng cách/ETA
+Google Routes API, KHÔNG PHẢI mô hình AI
+Không
+Cần route matrix và phương tiện thực tế, không hỏi LLM đoán số phút.
+
+Mô hình gọn nhất — Một Vision/Text LLM + Google Places + Google Routes + một thuật toán Python tối ưu là đủ để dựng prototype. Foody là nguồn dữ liệu bổ sung có adapter riêng, không phải một model AI.
+
+23. Hướng dẫn gọi API theo từng khối
+23.1. Video → FFmpeg → Vision LLM
+Backend nhận file từ FE, tạm lưu an toàn hoặc xử lý stream; dùng FFmpeg lấy những frame tiêu biểu. Model không tự gọi FFmpeg. BE phải chủ động xử lý video, chuyển frames thành ảnh và gửi yêu cầu đến nhà cung cấp AI.
+# 1) Python/BE trích frame (minh họa ở mốc giây thứ 3)
+ffmpeg -ss 3 -i input.mp4 -frames:v 1 -q:v 3 frame_03.jpg
+
+# 2) BE đọc ảnh, mã hóa base64, gọi API model nhìn ảnh
+from openai import OpenAI
+import base64, os, json
+client = OpenAI(api_key=os.environ['OPENAI_API_KEY'])
+frame = base64.b64encode(open('frame_03.jpg','rb').read()).decode()
+resp = client.responses.create(
+  model=os.getenv('VISION_MODEL','gpt-4.1-mini'),
+  input=[{'role':'user','content':[
+    {'type':'input_text','text':
+      'Describe visible travel activities, scenery and mood. '
+      'Return JSON with keys: tags, mood, activities, unknowns. '
+      'Do not invent prices or place names.'},
+    {'type':'input_image','image_url':'data:image/jpeg;base64,'+frame}
+  ]}]
+)
+# json.loads(resp.output_text); validate with Pydantic.
+# Production: use Responses Structured Outputs for enforced JSON schema.
+
+Input: các ảnh frame. Output: ExperienceDNA (không có giá/quãng đường). Trước khi sử dụng phải kiểm tra JSON Schema, confidence, tên tag hợp lệ, phát hiện model trả lời thiếu. Có thể dùng Structured Outputs để giảm lỗi định dạng. Đây là ví dụ API minh họa; tên model và hỗ trợ image cần kiểm tra ở tài khoản thật.
+23.2. Mong muốn riêng → Text LLM / Rules
+INPUT (form):
+{"origin":"TP.HCM","maxOneWayKm":150,"transport":"motorbike",
+ "wishes":"Nhất định ghé quán X, ưu tiên đồ ăn rẻ, tránh đông"}
+
+OUTPUT (parsed constraints):
+{"hard":{"origin":"TP.HCM", "maxOneWayKm":150,
+         "travelMode":"TWO_WHEELER", "mustVisitNames":["quán X"]},
+ "soft":{"prefer":["cheap_food","quiet"], "avoidCrowd":true},
+ "unresolvedPlaceNames":["quán X"]}
+
+# Chỉ backend mới được resolve tên "quán X" -> Google place_id.
+# Nếu nhiều kết quả trùng tên, yêu cầu user xác nhận.
+
+Có thể gọi cùng OpenAI Responses API như khối A nhưng chỉ gửi input_text và yêu cầu JSON Schema khác. Trong 5 ngày, dùng rules cho phương tiện/ngân sách và LLM cho những câu nhiều điều kiện là cách tiết kiệm.
+23.3. Google Places Search → lấy ứng viên thật
+POST https://places.googleapis.com/v1/places:searchText
+Headers:
+  X-Goog-Api-Key: <GOOGLE_MAPS_API_KEY>
+  X-Goog-FieldMask: places.id,places.displayName,places.location,
+                    places.formattedAddress,places.primaryType
+Content-Type: application/json
+
+{
+  "textQuery":"quán cà phê ven biển Vũng Tàu",
+  "languageCode":"vi",
+  "regionCode":"VN",
+  "pageSize":10
+}
+
+OUTPUT: [{id, displayName, location, formattedAddress, ...}]
+
+Chỉ tìm trong vùng đã qua bộ lọc địa lý. Kết quả của Places Search là ứng viên; chưa nên xem là địa điểm khả thi để ghé. BE cần lấy thêm Place Details và Route Matrix trước khi lập lịch. Field masks giúp tránh lấy trường không cần thiết và kiểm soát chi phí API.
+23.4. Google Place Details → giờ mở + rating + review + ảnh + giá
+GET https://places.googleapis.com/v1/places/<PLACE_ID>
+Headers:
+  X-Goog-Api-Key: <GOOGLE_MAPS_API_KEY>
+  X-Goog-FieldMask: id,displayName,businessStatus,
+                    currentOpeningHours,regularOpeningHours,
+                    rating,userRatingCount,reviews,photos,
+                    priceLevel,priceRange,location,googleMapsUri
+
+OUTPUT: PlaceOperationalSnapshot {
+  placeId, lat, lng, businessStatus,
+  regularOpeningHours, currentOpeningHours,
+  rating, reviewCount, reviews[], photoRefs[],
+  priceLevel, priceRange, mapsUrl, fetchedAt
+}
+
+Lưu ý: giá API phụ thuộc trường trả về; reviews thường giới hạn, không phải toàn bộ bình luận. Ảnh cần xử lý qua Place Photos (New) với photo resource name và attribution nếu bắt buộc. currentOpeningHours chỉ hỗ trợ lịch hiện tại/gần hiện tại; không dùng nó để khẳng định quán chắc chắn mở vào một ngày nhiều tháng sau.
+23.5. Google Route Matrix → khoảng cách mọi cặp điểm
+POST https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix
+Headers:
+  X-Goog-Api-Key: <GOOGLE_MAPS_API_KEY>
+  X-Goog-FieldMask: originIndex,destinationIndex,status,
+                    condition,distanceMeters,duration
+Content-Type: application/json
+
+{
+  "origins":[{"waypoint":{"placeId":"<A_PLACE_ID>"}},
+             {"waypoint":{"placeId":"<B_PLACE_ID>"}}],
+  "destinations":[{"waypoint":{"placeId":"<B_PLACE_ID>"}},
+                  {"waypoint":{"placeId":"<C_PLACE_ID>"}}],
+  "travelMode":"TWO_WHEELER"
+}
+
+OUTPUT: matrix elements with originIndex, destinationIndex,
+        distanceMeters, duration, status and condition.
+
+Quan trọng: Route Matrix trả kết quả theo cặp originIndex / destinationIndex, không nên giả định thứ tự mảng response bằng thứ tự từng chặng; cần map chính xác các index. Mã TWO_WHEELER phụ thuộc khu vực được hỗ trợ. Nếu API báo không có tuyến, không đổi âm thầm sang DRIVE rồi nói đó là thời gian xe máy. Với hành trình có thứ tự đã chọn, Compute Routes có thể dùng để lấy polyline/route cuối cùng.
+24. Planner hoạt động thế nào sau khi có dữ liệu API?
+LLM không nên trực tiếp làm phép toán tối ưu chính. Code backend kết hợp dữ liệu Places (giờ mở), Route Matrix (ETA), thời lượng tham quan và ràng buộc để tạo một lịch trình khả thi trước, rồi mới đánh giá độ tiện lợi.
+INPUT:
+  Candidates = [A, B, C, D] (có score vibe)
+  visitWindow[A] = 08:00-18:00; visitWindow[B] = 10:00-17:00
+  matrix[A][B] = 22 minutes; matrix[B][C] = 14 minutes
+  stayMinutes = {A:45, B:60, C:50}
+  dayStart = 09:00; dayEnd = 19:00
+  hardMustVisit = [A]; transport = TWO_WHEELER
+
+RULE:
+  arrival[next] = departure[current] + routeMinutes[current][next]
+  start[next] = max(arrival[next], openingStart[next])
+  leave[next] = start[next] + visitMinutes[next]
+  FEASIBLE if leave[next] <= closingTime[next] and <= dayEnd
+
+OPTIMIZE among feasible plans:
+  maximize vibe_score + review_score - detour_penalty
+  subject to hardMustVisit, budget, opening hours, route times
+
+Tình huống thực tế
+Quyết định của hệ thống
+Ai quyết định?
+Quán A đóng lúc 17h, ETA dự kiến 17h30.
+Đổi quán B đang mở hoặc chuyển A sang khung giờ khác.
+Feasibility/Planner code; LLM giải thích.
+Điểm ngắm biển gây đi vòng thêm 45 phút.
+Đánh giá chi phí thời gian; có thể giảm rank hoặc chuyển sang ngày khác.
+Route Matrix + ranking/solver code.
+Người dùng bắt buộc ghé một điểm đang đóng trong ngày chọn.
+Trả constraint conflict; cho đổi ngày/giờ hoặc bỏ must-visit sau khi hỏi.
+Rules kiểm tra, không để LLM tự bỏ.
+Chuyển từ ô tô sang xe máy.
+Gọi Route Matrix mới với TWO_WHEELER, tính lại ETA/giờ mở.
+BE gọi Maps API; Planner tính lại.
+Quán ăn thiếu giá cụ thể.
+Gắn price_unknown; không ghi giá 0 và không coi là đạt ngân sách chắc chắn.
+Data quality/rule engine.
+
+25. API nội bộ FE → BE và các module cần code
+Frontend không gọi Google Places/OpenAI bằng API key bí mật. FE chỉ gọi các endpoint của BE. Backend chứa các adapter đi gọi dịch vụ ngoài, normalize lại thành schema chung rồi trả dữ liệu phù hợp cho FE.
+FE → BE
+BE gọi gì?
+Dữ liệu trả về
+POST /api/analyze-and-plan (video + preferences)
+Vision model → intent parser → geo filter → Places Search/Details → Routes Matrix → planner
+DNA + region + candidates + itinerary V1 + warnings
+POST /api/places/search (query + region + maxKm)
+Places Text Search / Nearby Search + route guard
+Địa điểm hợp lệ, ID, tên, tọa độ
+GET /api/places/{id}/operational
+Place Details + tùy chọn Photo media
+Giờ mở, business status, reviews, ảnh, price info, source
+POST /api/routes/matrix (placeIds + mode + departureAt)
+Routes Compute Route Matrix
+Ma trận số phút/km theo index + lỗi từng cặp
+POST /api/itinerary/optimize (candidates + date + constraints)
+Local planner code (không bắt buộc model AI)
+Lịch theo ngày, ETA, giờ mở, diff, reasons
+POST /api/replan (plan Vn + change)
+Re-evaluate affected routes, Places details and planner
+Plan Vn+1; không cần DB
+
+Không nhất thiết tách 6 endpoint ngay ngày đầu. MVP có thể bắt đầu bằng /api/analyze-and-plan và /api/replan, sau đó tách các route nội bộ nếu FE cần chọn/chỉnh địa điểm độc lập.
+25.1. Module structure (FE + BE không database)
+frontend/src/
+  pages/TripWizard.tsx       # file + nhu cầu ngay sau upload
+  pages/Results.tsx          # match + timeline + map
+  components/Preferences.tsx # weights + wish text
+  api/client.ts              # chỉ gọi BE
+
+backend/app/
+  main.py                    # FastAPI endpoints
+  services/video_frames.py   # FFmpeg, validate file
+  services/ai_vision.py      # OpenAI/vision adapter
+  services/intent_parser.py  # wishes -> typed constraints
+  providers/google_places.py # search/details/photos
+  providers/google_routes.py # route matrix + routes
+  providers/foody.py         # optional authorized provider
+  domain/geo_filter.py      # hard constraint filter
+  domain/matcher.py         # weighted matching
+  domain/planner.py         # hours + route + budget optimizer
+  domain/replan.py          # V1 -> V2 without database
+  schemas.py                # Pydantic request/response
+
+26. Phân biệt API, model và thuật toán để khỏi nhầm khi code
+Tên
+Bản chất
+Cách gọi
+Có tự biết dữ liệu hiện tại?
+GPT-4.1 mini / model Vision hỗ trợ ảnh
+LLM hiểu nội dung nhìn thấy và diễn giải text
+OpenAI Responses API, gửi frames dạng image input
+KHÔNG: phải được BE gửi ảnh/data
+Text LLM / Structured Outputs
+LLM chuyển ngôn ngữ tự nhiên thành constraints JSON
+Responses API, gửi prompt/schema
+KHÔNG: chỉ hiểu nội dung đã cấp
+Google Places API (New)
+Dịch vụ dữ liệu địa điểm
+HTTPS Search / Details / Photos + key + field mask
+Trả dữ liệu hiện có theo phạm vi API
+Google Routes API
+Dịch vụ tính tuyến đường
+HTTPS computeRouteMatrix/computeRoutes
+Trả ETA/distance từ provider, theo điều kiện request
+Python matching / planner
+Thuật toán deterministic
+Gọi function trong BE, không cần API ngoài
+Chỉ biết dữ liệu được cung cấp
+Foody adapter
+Bộ đọc dữ liệu bổ sung khi được phép
+Theo endpoint/thoả thuận được cấp
+Không đảm bảo nếu chưa có quyền/API
+
+Định hướng kỹ thuật — Giữ AI ở phần cần hiểu ngôn ngữ/hình ảnh; giữ độ đúng giờ mở cửa, khoảng cách, chi phí và các điều kiện bắt buộc trong code. Đây là cách dễ demo, có thể kiểm thử được và hạn chế hallucination.
+
+26.1. Môi trường và kiểm thử tích hợp
+BE cần OPENAI_API_KEY và VISION_MODEL (nếu bật AI thật); GOOGLE_MAPS_API_KEY (nếu bật Places/Routes). Đọc từ env, không commit lên Git.
+Khi chưa có key/quota, use DEMO_PROVIDER=1 để chạy fixture được gắn nhãn: không báo đó là kết quả Google live.
+Case T1: TP.HCM + 150 km → không có Hà Nội, Đà Lạt nếu vượt giới hạn theo route thật; place details không được phép phá quy tắc này.
+Case T2: A đóng trước ETA → Planner chuyển giờ/đổi quán, thể hiện vì sao trong plan.explanations.
+Case T3: đổi phương tiện ô tô → xe máy → gọi Route Matrix mode TWO_WHEELER và tính lại cả các chặng cần thiết.
+Case T4: bắt buộc ghé A nhưng A không mở đúng ngày → trả conflict và yêu cầu quyết định của người dùng.
+Case T5: Google trả missing opening hours / route not found → đánh dấu UNKNOWN/UNAVAILABLE; không tự tin giả dữ liệu.
+26.2. Tài liệu API chính thức nên để cạnh code
+OpenAI vision/image: https://developers.openai.com/api/docs/guides/images-vision
+OpenAI Structured Outputs: https://developers.openai.com/api/docs/guides/structured-outputs
+OpenAI video via sampled frames example: https://developers.openai.com/cookbook/examples/gpt_with_vision_for_video_understanding
+Google Places Search: https://developers.google.com/maps/documentation/places/web-service/text-search
+Google Place Details: https://developers.google.com/maps/documentation/places/web-service/place-details
+Google Place Photos: https://developers.google.com/maps/documentation/places/web-service/place-photos
+Google Routes Compute Route Matrix: https://developers.google.com/maps/documentation/routes/compute_route_matrix
+Google Routes API reference: https://developers.google.com/maps/documentation/routes/quick-reference
+Lưu ý phạm vi: các request trên là mẫu minh họa để bắt đầu code; phải kiểm tra quyền truy cập, chi phí tính theo field mask, điều khoản caching/attribution, rate limits, vùng phủ TWO_WHEELER và hỗ trợ model tại thời điểm triển khai. Foody chỉ được tích hợp tự động khi có quyền truy cập phù hợp; không có nghĩa Google/Foody cung cấp bảng giá món ăn hoặc tất cả review.

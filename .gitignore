@@ -1,0 +1,24 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+!.env.example
+*.pyc
+.taste-skill/inspect/
+artifacts/
+.runtime/
+.run/
+.npm-cache/
+
+# Local environment variants and generated QA/build state
+.env.*
+!.env.example
+*.tsbuildinfo
+.taste-skill/
+# Private signing material must never enter source control
+*.pem
+*.key
+*.p12
+*.pfx
