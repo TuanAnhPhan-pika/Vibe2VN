@@ -7,6 +7,11 @@ import '@fontsource/ibm-plex-sans/latin-400.css'
 import '@fontsource/ibm-plex-sans/latin-500.css'
 import '@fontsource/ibm-plex-sans/latin-600.css'
 import TripWizard from './pages/TripWizard'
+import AdminConfig from './pages/AdminConfig'
 import './styles.css'
 
-ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><TripWizard /></React.StrictMode>)
+const isAdminPort = window.location.port === '5174' || window.location.pathname.startsWith('/admin')
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>{isAdminPort ? <AdminConfig /> : <TripWizard />}</React.StrictMode>,
+)

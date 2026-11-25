@@ -4,6 +4,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 Mode = Literal["DRIVE", "TWO_WHEELER", "WALK"]
 DataStatus = Literal["live", "partial", "fixture"]
+TripEnd = Literal["origin", "destination"]
+VibeMode = Literal["strict", "balanced", "flexible"]
+MAX_ROAD_KM = 3000
 
 
 class Schema(BaseModel):
@@ -15,10 +18,38 @@ class Location(Schema):
     lng: float = Field(ge=-180, le=180)
 
 
+class TripPoint(Schema):
+    id: str
+    name: str
+    location: Location
+
+
+class Transport(Schema):
+    method: Literal["self", "booked", "rental"]
+    fuelLitersPer100Km: float | None = Field(default=None, gt=0, le=100)
+    fuelVndPerLiter: int | None = Field(default=None, gt=0, le=1_000_000)
+    fareVnd: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    fareVndPerKm: int | None = Field(default=None, gt=0, le=1_000_000)
+    rentalVndPerDay: int | None = Field(default=None, gt=0, le=1_000_000_000)
+    extraVnd: int = Field(default=0, ge=0, le=1_000_000_000)
+
+
+class TripDistanceRequest(Schema):
+    origin: str = Field(min_length=2, max_length=200)
+    region: str = Field(min_length=2, max_length=200)
+    travelMode: Mode
+
+
+class TripDistance(Schema):
+    distanceMeters: int = Field(ge=0)
+    durationSeconds: float = Field(ge=0)
+    source: str
+
+
 class Weights(Schema):
-    vibe: int = Field(default=50, ge=0, le=100)
-    price: int = Field(default=20, ge=0, le=100)
-    reviews: int = Field(default=15, ge=0, le=100)
+    vibe: int = Field(default=45, ge=0, le=100)
+    price: int = Field(default=15, ge=0, le=100)
+    reviews: int = Field(default=25, ge=0, le=100)
     proximity: int = Field(default=15, ge=0, le=100)
 
     @model_validator(mode="after")
@@ -31,11 +62,14 @@ class Weights(Schema):
 class Preferences(Schema):
     origin: str = Field(min_length=2, max_length=200)
     region: str = Field(min_length=2, max_length=200)
-    maxOneWayKm: float = Field(default=150, gt=0, le=1500)
+    maxOneWayKm: float = Field(default=150, gt=0, le=MAX_ROAD_KM)
     startAt: datetime
     days: int = Field(default=1, ge=1, le=5)
-    dayEndHour: int = Field(default=20, ge=12, le=23)
+    dayEndHour: int = Field(default=22, ge=12, le=26)
+    vibeMode: VibeMode = "balanced"
     travelMode: Mode = "DRIVE"
+    tripEnd: TripEnd = "origin"
+    transport: Transport | None = None
     budgetVnd: int = Field(default=1500000, gt=0, le=1000000000)
     budgetHard: bool = False
     travelers: int = Field(default=2, ge=1, le=20)
@@ -53,14 +87,78 @@ class Preferences(Schema):
         return value
 
 
+MAX_VIDEO_SECONDS = 3 * 60 * 60
+
+
+class VideoActivity(Schema):
+    name: str
+    startSeconds: float = Field(ge=0, le=MAX_VIDEO_SECONDS)
+    endSeconds: float = Field(gt=0, le=MAX_VIDEO_SECONDS)
+    features: list[str]
+    tags: list[str]
+
+    @model_validator(mode="after")
+    def ordered_time(self):
+        if self.endSeconds <= self.startSeconds:
+            raise ValueError("Mốc kết thúc hoạt động phải sau mốc bắt đầu.")
+        return self
+
+
+class ExperienceGroup(Schema):
+    title: str
+    scope: Literal["same_venue", "same_service"]
+    activityIndices: list[int] = Field(min_length=2, max_length=12)
+    requiredIndices: list[int] = Field(min_length=1, max_length=12)
+    status: Literal["confirmed", "unclear"]
+    context: str
+    evidence: str
+
+
 class ExperienceDNA(Schema):
-    # All fields required, with no POI/price/ETA fields, for strict Structured Outputs.
     scenes: list[str]
     mood: list[str]
     activityTags: list[str]
     aestheticTags: list[str]
     unknowns: list[str]
     confidence: float = Field(ge=0, le=1)
+    activities: list[VideoActivity] = Field(default_factory=list, max_length=24)
+    groups: list[ExperienceGroup] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def group_indices(self):
+        assigned = set()
+        for group in self.groups:
+            indices = set(group.activityIndices)
+            if (len(indices) != len(group.activityIndices) or assigned & indices or
+                    not indices <= set(range(len(self.activities))) or not set(group.requiredIndices) <= indices):
+                raise ValueError("Nhóm trải nghiệm phải dùng các hoạt động hợp lệ và không trùng nhau.")
+            assigned.update(indices)
+        return self
+
+
+class GroupOffer(Schema):
+    groupIndex: int = Field(ge=0)
+    title: str
+    url: str
+    source: str
+    matchedIndices: list[int]
+    status: Literal["partial", "verified"]
+    note: str
+    startingPriceVnd: int | None = Field(default=None, ge=0)
+    priceUnit: Literal["person", "group", "unknown"] = "unknown"
+    rating: float | None = Field(default=None, ge=0, le=5)
+    ratingCount: int | None = Field(default=None, ge=0)
+
+
+class VideoSource(Schema):
+    kind: Literal["upload", "direct_url", "youtube", "connector", "demo", "wishes"]
+    status: Literal["live", "fixture"]
+    provider: str | None = None
+
+
+class VideoAnalysis(Schema):
+    dna: ExperienceDNA
+    videoSource: VideoSource
 
 
 class Source(Schema):
@@ -88,6 +186,12 @@ class Price(Schema):
         return self
 
 
+class ReportedSpend(Price):
+    unit: Literal["person"] = "person"
+    matchedReviewCount: int = Field(ge=3)
+    pricedReviewCount: int = Field(ge=3)
+
+
 class OpenWindow(Schema):
     start: datetime
     end: datetime
@@ -102,6 +206,18 @@ class OpenWindow(Schema):
 class Photo(Schema):
     ref: str
     attributions: list[str] = Field(default_factory=list)
+    authors: list[dict] = Field(default_factory=list)
+    mapsUrl: str | None = None
+    thumbnailUrl: str | None = None
+    sourceUrl: str | None = None
+    licenseLabel: str | None = None
+    licenseUrl: str | None = None
+
+
+class ActivityMatch(Schema):
+    activityIndex: int = Field(ge=0)
+    score: float = Field(ge=0, le=10)
+    matchedTags: list[str]
 
 
 class Place(Schema):
@@ -110,26 +226,36 @@ class Place(Schema):
     category: str
     location: Location
     address: str = ""
+    streetAddress: str = Field(default="", exclude=True)
     tags: list[str] = Field(default_factory=list)
     businessStatus: str = "UNKNOWN"
     openNow: bool | None = None
-    openingHoursQuality: Literal["CURRENT_NEXT_7_DAYS", "REGULAR_ONLY", "MISSING", "UNVERIFIED"] = "MISSING"
+    openingHoursQuality: Literal["CURRENT_NEXT_7_DAYS", "REGULAR_ONLY", "PUBLIC_ACCESS", "MISSING", "UNVERIFIED"] = "MISSING"
     openWindows: list[OpenWindow] = Field(default_factory=list)
     timezone: str = "Asia/Ho_Chi_Minh"
     hoursFetchedAt: datetime | None = None
     rating: float | None = Field(default=None, ge=0, le=5)
     ratingCount: int | None = Field(default=None, ge=0)
+    priceLevel: str | None = None
     price: Price = Field(default_factory=Price)
+    menuPrice: Price | None = None
+    reportedSpend: ReportedSpend | None = None
+    websiteUrl: str | None = None
     photos: list[Photo] = Field(default_factory=list)
     reviewHighlights: list[dict] = Field(default_factory=list)
     mapsUrl: str | None = None
     sources: list[Source]
     dataStatus: DataStatus
-    visitDurationMinutes: int = Field(default=60, ge=10, le=240)
+    visitDurationMinutes: int = Field(default=60, ge=10, le=720)
     distanceFromOriginMeters: int | None = Field(default=None, ge=0)
+    distanceFromDestinationMeters: int | None = Field(default=None, ge=0)
     score: float = 0
     scoreBreakdown: dict[str, float] = Field(default_factory=dict)
     reasons: list[str] = Field(default_factory=list)
+    experienceFeatures: list[str] = Field(default_factory=list)
+    touristQuality: float | None = Field(default=None, ge=0, le=10)
+    activityMatches: list[ActivityMatch] = Field(default_factory=list)
+    groupOffer: GroupOffer | None = None
 
 
 class RouteLeg(Schema):
@@ -143,6 +269,12 @@ class RouteLeg(Schema):
     source: str
     trafficAware: bool = False
     fallbackInfo: dict | None = None
+    fetchedAt: datetime | None = None
+    encodedPolyline: str | None = None
+    geometry: list[list[Location]] | None = None
+
+
+RouteMatrix = dict[tuple[str, str], RouteLeg]
 
 
 class PlanStop(Schema):
@@ -155,6 +287,7 @@ class PlanStop(Schema):
     locked: bool
     leg: RouteLeg
     issues: list[str] = Field(default_factory=list)
+    matchedActivityIndex: int | None = Field(default=None, ge=0)
 
 
 class DayPlan(Schema):
@@ -162,12 +295,16 @@ class DayPlan(Schema):
     date: str
     stops: list[PlanStop]
     returnLeg: RouteLeg | None = None
+    endLeg: RouteLeg | None = None
 
 
 class Totals(Schema):
     travelMinutes: int
     distanceKm: float
     costVndRange: list[int] | None
+    transportCostVnd: int | None = Field(default=None, ge=0)
+    reportedSpendVndRange: list[int] | None = None
+    reportedSpendCount: int = 0
     unknownPriceCount: int
     costComplete: bool
 
@@ -185,14 +322,20 @@ class Plan(Schema):
     sources: list[Source]
     dataStatus: DataStatus
     generatedAt: datetime
-    feasibility: Literal["VERIFIED", "PROVISIONAL", "MOCK"]
+    feasibility: Literal["VERIFIED", "PROVISIONAL", "INFEASIBLE", "MOCK"]
+    videoSource: VideoSource | None = None
+    groupOffers: list[GroupOffer] = Field(default_factory=list)
+    originPoint: TripPoint | None = None
+    destinationPoint: TripPoint | None = None
 
 
 class ReplanRequest(Schema):
     plan: Plan
-    action: Literal["refresh", "set_mode", "remove", "lock", "unlock"]
+    action: Literal["refresh", "set_mode", "remove", "lock", "unlock", "replace", "update_preferences"]
     placeId: str | None = None
     travelMode: Mode | None = None
+    replacementPlaceId: str | None = None
+    preferences: Preferences | None = None
 
 
 class MatrixRequest(Schema):
@@ -207,9 +350,40 @@ class MatrixRequest(Schema):
         return Preferences.require_offset(value)
 
 
+class MatrixResult(Schema):
+    elements: list[RouteLeg]
+    mode: Mode
+    dataStatus: DataStatus
+
+
 class SearchRequest(Schema):
     preferences: Preferences
     query: str = Field(min_length=2, max_length=200)
+
+
+class EnrichRequest(Schema):
+    preferences: Preferences
+    placeIds: list[str] = Field(min_length=1, max_length=20)
+
+
+class PreviewRequest(EnrichRequest):
+    dna: ExperienceDNA | None = None
+
+
+class PlaceSearchResult(Schema):
+    places: list[Place]
+    warnings: list[str]
+
+
+class PlaceEnrichmentResult(Schema):
+    places: list[Place]
+    unavailablePlaceIds: list[str]
+    dataStatus: DataStatus
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PhotoResult(Schema):
+    url: str | None
 
 
 class ChatDraft(Schema):
@@ -218,7 +392,9 @@ class ChatDraft(Schema):
     startAt: str | None = Field(default=None, max_length=60)
     days: int | None = Field(default=None, ge=1, le=5)
     travelMode: Mode | None = None
-    maxOneWayKm: float | None = Field(default=None, gt=0, le=1500)
+    tripEnd: TripEnd | None = None
+    transport: Transport | None = None
+    maxOneWayKm: float | None = Field(default=None, gt=0, le=MAX_ROAD_KM)
     budgetVnd: int | None = Field(default=None, gt=0, le=1000000000)
     travelers: int | None = Field(default=None, ge=1, le=20)
     wishes: str = Field(default="", max_length=2000)
@@ -227,7 +403,8 @@ class ChatDraft(Schema):
     budgetHard: bool = False
     weights: Weights = Field(default_factory=Weights)
     useDemoVideo: bool = False
-    dayEndHour: int = Field(default=20, ge=12, le=23)
+    dayEndHour: int = Field(default=22, ge=12, le=26)
+    vibeMode: VibeMode = "balanced"
 
     @field_validator("startAt")
     @classmethod
@@ -242,5 +419,5 @@ class ChatDraft(Schema):
 class ChatRequest(Schema):
     message: str = Field(min_length=1, max_length=2000)
     draft: ChatDraft
-    field: Literal["origin", "region", "startAt", "days", "travelMode", "maxOneWayKm", "budgetVnd", "travelers", "wishes"] | None = None
+    field: Literal["origin", "region", "startAt", "days", "travelMode", "transport", "maxOneWayKm", "budgetVnd", "travelers", "wishes"] | None = None
     hasPlan: bool = False

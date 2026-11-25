@@ -10,6 +10,14 @@ Frontend đã build production và kiểm tra ảnh giao diện ở 1440, 768, 3
 
 Chưa xác minh live end-to-end: chưa có Google/OpenAI key, billing/quota và video thật có FFmpeg trong cấu hình dự án. Cần thử Places search/details/photo, Routes TWO_WHEELER tại vùng thật, AI từ video thật, timeout/quota thật và attribution với dữ liệu thật. Trạng thái provider có key chỉ là configured_unverified.
 
-Giới hạn: chat rule-based, chưa tự hiểu mọi câu tự nhiên; chưa có multi-turn LLM tổng quát. Optimizer heuristic, chưa bảo đảm tối ưu toàn cục; ngày đi/về cùng origin; chưa có booking/lưu trú, báo giá đầy đủ hay polyline toàn tuyến. Foody chưa có licensed connector. Các endpoint preview/enrich/optimize riêng chưa tách. Dedupe hiện dựa provider ID vì mới có một nguồn live; gộp liên nguồn cần hoàn thiện khi có nguồn thứ hai được cấp phép.
+Chat hỏi theo trường và hỗ trợ một số câu lệnh rõ ràng. Optimizer dùng heuristic. Ngày đi/về cùng điểm xuất phát. Chi phí chỉ gồm các khoản có nguồn từ địa điểm. Bản đồ mở tuyến trên Google Maps theo từng chặng.
+
+Ngày 23/11/2026 bổ sung các API enrich/preview/optimize, điều chỉnh điều kiện và thay điểm theo phiên bản, truy vấn theo DNA, điểm thành phần, nguồn ảnh/review và liên kết tuyến. Ma trận phân biệt lỗi một phần và lỗi toàn bộ. Giờ đặc biệt của Google giữ hiệu lực trong phần ngày nằm trong cửa sổ 7 ngày. Kiểm tra lại bằng test backend, build frontend và thao tác ở 1440px/390px trong chế độ MOCK.
+
+Backend có các module A–G theo sơ đồ V5. Đầu vào hỗ trợ tệp và URL HTTPS. Vision xuất hoạt động theo mốc khung hình; E chấm độ khớp và G theo dõi hoạt động đã được ghép vào lịch. URL MP4 công khai đã tải và trích 8 khung hình thật. Live OpenAI/Google Maps và các connector mạng xã hội/Foody vẫn cần cấu hình bằng tài khoản được cấp quyền để kiểm tra đầu cuối.
 
 Hướng giao diện: Framed sheet, seed 337948311; nền xanh xám rất nhạt lấy từ màu biển, IBM Plex Sans tự host. Dấu V kép và bảng điều kiện phản hồi theo chat tạo nhận diện. Không dùng ảnh giả để đại diện POI thật; toàn bộ bộ mẫu nằm ở `backend/app/fixtures/places.json` và `providers/demo.py`.
+
+## Xác minh Geoapify và Gemini
+
+Backend local chạy với Geoapify cho địa điểm và định tuyến, Gemini cho video và `DEMO_PROVIDER=0`. Đã tạo lịch thật TP.HCM → Vũng Tàu từ YouTube công khai ở chế độ xe máy và tính lại V2 ở chế độ ô tô. Lịch xe máy gồm hai quán cà phê có giờ niêm yết. Các ứng viên thiếu giờ bị loại khỏi lịch và giá chưa có nguồn được giữ trống. Đã kiểm tra giao diện bản đồ ở 1440px và 390px với phản hồi thu từ lần chạy thật.

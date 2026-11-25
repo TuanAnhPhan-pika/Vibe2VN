@@ -1,0 +1,239 @@
+import asyncio
+import re
+
+from app.config import Settings
+from app.domain.experience import activity_kind, compositional_search_queries
+from app.domain.geo_filter import require_maps, validate_place_id
+from app.errors import PlannerError
+from app.providers.foody import FoodyProvider
+from app.providers.place_evidence import PlaceEvidence
+from app.providers.serpapi_places import SerpApiPlaces
+from app.services.intent_parser import plain
+
+
+SEARCH_TERMS = {
+    "sea": "bãi biển", "cafe": "quán cà phê", "nature": "điểm tham quan thiên nhiên",
+    "food": "quán ăn địa phương", "music": "địa điểm nhạc sống", "stay": "điểm nghỉ dưỡng",
+    "quiet": "công viên yên tĩnh", "explore": "điểm tham quan",
+    "seafood": "nhà hàng hải sản", "market": "chợ địa phương", "shopping": "siêu thị và cửa hàng đặc sản",
+    "beach": "bãi biển", "restaurant": "quán ăn địa phương",
+}
+
+
+def experience_tags(dna, soft_tags):
+    activity_tags = [tag for activity in dna.activities for tag in activity.tags]
+    kinds = [kind for activity in dna.activities if (kind := activity_kind(activity))]
+    return list(dict.fromkeys([*soft_tags, *kinds, *activity_tags, *dna.activityTags, *dna.aestheticTags]))
+
+
+GENERIC_ACTIVITY_PREFIX = re.compile(
+    r"^(?:thuong thuc|trai nghiem|kham pha|tham quan|di dao|check in|uong|an|di|ghe|mua|choi|lai|tam|ngam|chup)\s+",
+    re.IGNORECASE,
+)
+GENERIC_ACTIVITY_SUFFIX = re.compile(
+    r"\s+(?:tai|o|tren|cung|ve lai|ra dao|ben bo|ngam)\b.*$",
+    re.IGNORECASE,
+)
+GENERIC_ACTIVITY_PHRASES = {
+    "hai san", "ca phe", "cafe", "tam bien", "di dao", "mua sam",
+    "an uong", "mon an", "bua trua", "bua toi", "bua sang", "bua chinh",
+    "an nhe", "do uong", "quan an", "nha hang", "khach san", "resort",
+}
+
+
+def archetype_queries(dna, *, limit: int = 4) -> list[str]:
+    return compositional_search_queries(dna, limit=limit)
+
+
+def activity_phrases(dna, *, limit: int = 4) -> list[str]:
+    if dna is None or not getattr(dna, "activities", None):
+        return []
+    phrases = []
+    for activity in dna.activities:
+        if activity_kind(activity) == "transit":
+            continue
+        cleaned = GENERIC_ACTIVITY_PREFIX.sub("", plain(activity.name)).strip(" ,.-")
+        cleaned = GENERIC_ACTIVITY_SUFFIX.sub("", cleaned).strip(" ,.-")
+        words = cleaned.split()
+        if 1 <= len(words) <= 4 and len(cleaned) >= 3 and cleaned not in GENERIC_ACTIVITY_PHRASES and cleaned not in phrases:
+            phrases.append(cleaned)
+        if len(phrases) >= limit:
+            break
+    return phrases
+
+
+def experience_queries(tags, region, dna=None):
+    terms = archetype_queries(dna, limit=4)
+    for phrase in activity_phrases(dna, limit=2):
+        if phrase not in terms:
+            terms.append(phrase)
+    for tag in tags:
+        if tag in SEARCH_TERMS and SEARCH_TERMS[tag] not in terms:
+            terms.append(SEARCH_TERMS[tag])
+        if len(terms) >= 6:
+            break
+    if len(terms) < 2:
+        terms.extend(term for term in ("điểm tham quan", "quán ăn địa phương") if term not in terms)
+    return [f"{term} {region}" for term in terms[:6]]
+
+
+def resolve_locked(names, candidates):
+    locked = set()
+    for name in names:
+        matches = [p for p in candidates if p.canonicalId == name or plain(p.name) == plain(name)]
+        if len(matches) != 1:
+            raise PlannerError("UNRESOLVED_MUST_VISIT", f"Cần xác nhận chính xác điểm bắt buộc “{name}”. Chọn ID từ danh sách địa điểm, không tự suy đoán.", details=[{"name": name, "choices": [{"id": p.canonicalId, "name": p.name, "address": p.address} for p in candidates if plain(name) in plain(p.name)]}])
+        locked.add(matches[0].canonicalId)
+    return locked
+
+
+class PlaceDataPool:
+    """D. Collect and normalize request-scoped place data through provider adapters."""
+
+    def __init__(self, settings: Settings, places, demo, foody: FoodyProvider, evidence: PlaceEvidence, serpapi: SerpApiPlaces):
+        self.settings = settings
+        self.places = places
+        self.demo = demo
+        self.foody = foody
+        self.evidence = evidence
+        self.serpapi = serpapi
+        self.foody_warning: str | None = None
+
+    @property
+    def evidence_warnings(self):
+        return [warning for warning in (self.foody_warning, self.serpapi.warning) if warning]
+
+    async def search(self, query, prefs, location):
+        if self.settings.demo_provider:
+            return await self.demo.search(prefs)
+        return await self.places.search(f"{query} {prefs.region}", prefs, location)
+
+    async def operational_place(self, place_id, prefs):
+        if self.settings.demo_provider:
+            places = await self.demo.search(prefs)
+            place = next((p for p in places if p.canonicalId == place_id), None)
+            if place is None:
+                raise PlannerError("PLACE_NOT_FOUND", "Không có địa điểm trong bộ mẫu.", 404)
+            return place
+        require_maps(self.settings)
+        validate_place_id(place_id, self.settings)
+        place = await self.places.details(place_id, prefs)
+        if place is None:
+            raise PlannerError("PLACE_NOT_FOUND", "Không lấy được dữ liệu vận hành cho địa điểm.", 404)
+        return place
+
+    async def photo(self, ref):
+        if self.settings.demo_provider or self.settings.map_provider != "google" or not self.settings.google_maps_api_key:
+            raise PlannerError("PHOTO_UNAVAILABLE", "Không có ảnh live trong chế độ hiện tại.", 404)
+        return (await self.places.photo(ref)).get("photoUri")
+
+    async def enrich(self, place_ids, prefs):
+        places, missing = await self.details(place_ids, prefs)
+        await self.add_evidence(places, prefs)
+        return places, missing
+
+    async def details(self, place_ids, prefs):
+        if not place_ids:
+            return [], []
+        if self.settings.demo_provider:
+            pool = {place.canonicalId: place for place in await self.demo.search(prefs)}
+            return [pool[pid] for pid in place_ids if pid in pool], [pid for pid in place_ids if pid not in pool]
+        require_maps(self.settings)
+        for pid in place_ids:
+            validate_place_id(pid, self.settings)
+        results = await asyncio.gather(*(self.places.details(pid, prefs) for pid in place_ids), return_exceptions=True)
+        if all(isinstance(result, PlannerError) for result in results):
+            raise results[0]
+        places = [result for result in results if result and not isinstance(result, Exception)]
+        return places, [
+            pid for pid, result in zip(place_ids, results) if result is None or isinstance(result, Exception)
+        ]
+
+    async def add_evidence(self, places, prefs, *, locked=frozenset()):
+        if not places or self.settings.demo_provider:
+            return
+        if self.settings.map_provider == "goong" and not self.settings.goong_use_serp_enrich:
+            return
+        self.foody_warning = await self.foody.enrich_prices(places, prefs.region)
+        matched = await self.serpapi.search(places, prefs.region, locked=locked, prefs=prefs)
+        eligible = [place for place in places if place.businessStatus != "CLOSED_PERMANENTLY"]
+        await self.evidence.enrich(eligible, prefs.region, prefs=prefs)
+        await self.serpapi.reviews(matched)
+
+    async def discover(self, prefs, dna, intent, origin, *, destination=None):
+        if self.settings.demo_provider:
+            return await self.demo.search(prefs), []
+        # Geographic search bias is discovery only. The road guard below is authoritative.
+        tags = experience_tags(dna, intent.soft_tags)
+        search_center = destination or origin.location
+        if self.settings.map_provider == "geoapify":
+            geo_task = self.places.discover(tags, prefs, dna=dna)
+            if self.settings.serpapi_api_key:
+                results, serp_places = await asyncio.gather(
+                    geo_task, self.serpapi.discover(dna, tags, prefs, search_center),
+                )
+            else:
+                results, serp_places = await geo_task, []
+        elif self.settings.map_provider == "goong":
+            goong_task = self.places.discover(tags, prefs, dna=dna, destination=search_center)
+            has_serp = bool(getattr(self.settings, "serpapi_api_keys", None) or self.settings.serpapi_api_key)
+            if has_serp:
+                results, serp_places = await asyncio.gather(
+                    goong_task, self.serpapi.discover(dna, tags, prefs, search_center),
+                )
+            else:
+                results, serp_places = await goong_task, []
+        else:
+            queries = experience_queries(tags, prefs.region, dna=dna)
+            results = await asyncio.gather(*(self.places.search(q, prefs, search_center) for q in queries), return_exceptions=True)
+            serp_places = []
+        warnings, by_id = [], {}
+        for result in results:
+            if isinstance(result, Exception):
+                warnings.append("Một truy vấn Places lỗi; đang dùng phần ứng viên còn lại.")
+            else:
+                for place in result:
+                    if place.canonicalId != origin.place_id:
+                        by_id[place.canonicalId] = place
+        for place in serp_places:
+            if place.canonicalId != origin.place_id:
+                if hasattr(self.places, "register_external"):
+                    self.places.register_external(place)
+                else:
+                    if hasattr(self.places, "locations"):
+                        self.places.locations[place.canonicalId] = place.location
+                    if hasattr(self.places, "cached_places"):
+                        self.places.cached_places[place.canonicalId] = place
+                by_id[place.canonicalId] = place
+
+        deduped = {}
+        for place in by_id.values():
+            dedup_key = (plain(place.name).strip(), round(place.location.lat, 3), round(place.location.lng, 3))
+            existing = deduped.get(dedup_key)
+            if existing is None or (bool(place.openWindows), place.rating is not None, place.canonicalId.startswith("geoapify:gmap_")) > (bool(existing.openWindows), existing.rating is not None, existing.canonicalId.startswith("geoapify:gmap_")):
+                deduped[dedup_key] = place
+        by_id = {place.canonicalId: place for place in deduped.values()}
+        # Resolve hard names only through the provider, before filtering; ambiguous names conflict.
+        for name in intent.must_visit:
+            if name.startswith("viator:") and self.settings.map_provider == "geoapify":
+                continue  # Resolved from the verified package for this video group.
+            if name.startswith(("google:", "geoapify:", "goong:")):
+                validate_place_id(name, self.settings)
+                place = await self.places.details(name, prefs)
+                if place:
+                    by_id[place.canonicalId] = place
+            elif not any(plain(p.name) == plain(name) for p in by_id.values()):
+                choices = await self.places.resolve(name + " " + prefs.region, prefs)
+                exact = [p for p in choices if plain(p.name) == plain(name)]
+                if len(exact) != 1:
+                    raise PlannerError("AMBIGUOUS_PLACE", f"Tên “{name}” chưa đủ rõ; hãy chọn đúng địa điểm.", details=[{
+                        "name": name,
+                        "choices": [{"id": p.canonicalId, "name": p.name, "address": p.address} for p in choices],
+                    }])
+                by_id[exact[0].canonicalId] = exact[0]
+        if not by_id:
+            provider_error = next((result for result in results if isinstance(result, PlannerError)), None)
+            if provider_error and all(isinstance(result, Exception) for result in results):
+                raise provider_error
+            raise PlannerError("NO_PLACES", "Chưa lấy được địa điểm phù hợp. Hãy thử khu vực khác hoặc kiểm tra nguồn.", 503)
+        return list(by_id.values()), warnings

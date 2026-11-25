@@ -1,4 +1,4 @@
-import type { ChatField, ChatReply, Draft, Plan, Preferences, Providers, ReplanAction } from '../types'
+import type { ChatField, ChatReply, Draft, Mode, Place, Plan, Preferences, Providers, ReplanAction, TripDistance } from '../types'
 
 export class ApiError extends Error {
   code: string
@@ -24,12 +24,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   status: () => request<Providers>('/providers/status'),
+  distance: (origin: string, region: string, travelMode: Mode, signal: AbortSignal) => request<TripDistance>('/trips/distance', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ origin, region, travelMode }), signal,
+  }),
   chat: (message: string, draft: Draft, field: ChatField, hasPlan: boolean, signal: AbortSignal) => request<ChatReply>('/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, draft, field, hasPlan }), signal }),
-  generate: (preferences: Preferences, video: File | null, signal: AbortSignal) => {
+  generate: (preferences: Preferences, video: File | null, videoUrl: string, signal: AbortSignal) => {
     const body = new FormData(); body.append('preferences', JSON.stringify(preferences))
     if (video) body.append('video', video)
+    if (videoUrl) body.append('videoUrl', videoUrl)
     return request<Plan>('/analyze-and-plan', { method: 'POST', body, signal })
   },
   replan: (plan: Plan, action: ReplanAction, signal: AbortSignal) => request<Plan>('/replan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan, ...action }), signal }),
+  placePhotos: (id: string, region: string, visitAt: string) => request<Place['photos']>(
+    `/places/${encodeURIComponent(id)}/photos?${new URLSearchParams({ region, visitAt })}`,
+  ),
   photo: (ref: string) => request<{ url: string | null }>(`/photos?ref=${encodeURIComponent(ref)}`),
 }

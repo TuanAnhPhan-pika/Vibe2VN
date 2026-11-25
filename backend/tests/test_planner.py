@@ -1,13 +1,16 @@
 from datetime import datetime, timedelta
 import pytest
 from app.domain.geo_filter import filter_by_road
-from app.domain.planner import covering_slot, schedule
+from app.domain.matcher import rank
+from app.domain.planner import schedule
+from app.domain.route_opening_check import covering_slot
+from app.domain.visit_cost import transport_cost
 from app.domain.replan import replan
 from app.errors import PlannerError
 from app.providers.demo import DemoProvider, demo_dna
 from app.providers.google_places import VN, opening_windows
 from app.providers.google_routes import parse_matrix
-from app.schemas import OpenWindow, Preferences, ReplanRequest
+from app.schemas import OpenWindow, Preferences, ReplanRequest, Transport, Weights
 from app.config import Settings
 from app.services.pipeline import Pipeline
 
@@ -15,6 +18,15 @@ from app.services.pipeline import Pipeline
 @pytest.fixture
 def prefs():
     return Preferences(origin="TP.HCM", region="Vũng Tàu", startAt=datetime(2026, 11, 23, 7, tzinfo=VN), useDemoVideo=True)
+
+
+def test_rental_includes_fuel_and_each_rental_day_once(prefs):
+    prefs.days = 2
+    prefs.transport = Transport(method="rental", rentalVndPerDay=600000,
+                                fuelLitersPer100Km=8, fuelVndPerLiter=25000, extraVnd=75000)
+    assert transport_cost(prefs, 250000) == 1775000
+    prefs.transport = Transport(method="booked", fareVndPerKm=12000, extraVnd=5000)
+    assert transport_cost(prefs, 12500) == 155000
 
 
 async def test_open_now_does_not_allow_visit_past_closing(prefs):
@@ -38,7 +50,7 @@ async def test_closed_and_unknown_routes_excluded_and_locked_conflicts(prefs):
     matrix[provider.origin_id, places[0].canonicalId].durationSeconds = None
     valid, warnings = filter_by_road(places, provider.origin_id, matrix, prefs, set())
     assert places[0] not in valid and places[-1] not in valid
-    assert any('NO_ROUTE' in w for w in warnings)
+    assert any('không tìm được tuyến' in w for w in warnings)
     with pytest.raises(PlannerError, match="Điểm bắt buộc"):
         filter_by_road(places, provider.origin_id, matrix, prefs, {places[-1].canonicalId})
 
@@ -130,9 +142,264 @@ async def test_hard_budget_excludes_unknown_and_overrun(prefs):
 
 
 async def test_live_missing_key_never_falls_back_silently(prefs):
-    pipeline = Pipeline(Settings(demo_provider=False, google_maps_api_key="", openai_api_key=""))
+    pipeline = Pipeline(Settings(demo_provider=False, map_provider="google", google_maps_api_key="", openai_api_key=""))
     try:
         with pytest.raises(PlannerError, match="GOOGLE_MAPS_API_KEY"):
             await pipeline.generate(prefs, dna=demo_dna())
     finally:
         await pipeline.close()
+
+
+def test_mixed_hours_keep_current_exceptions_inside_forecast_horizon(prefs):
+    raw = {
+        "currentOpeningHours": {"periods": []},
+        "regularOpeningHours": {"periods": [
+            {"open": {"day": day, "hour": 9}, "close": {"day": day, "hour": 18}}
+            for day in (0, 1)
+        ]},
+    }
+    trip = prefs.model_copy(update={"startAt": prefs.startAt + timedelta(days=6), "days": 2})
+    windows, quality = opening_windows(raw, trip, prefs.startAt)
+    assert quality == "REGULAR_ONLY"
+    assert [window.start.date() for window in windows] == [(trip.startAt + timedelta(days=1)).date()]
+
+
+async def test_locked_stop_with_early_closing_is_visited_first(prefs):
+    provider = DemoProvider()
+    late, early = (await provider.search(prefs))[:2]
+    late.score = 100
+    early.openWindows = [OpenWindow(start=prefs.startAt, end=prefs.startAt.replace(hour=10, minute=15))]
+    ids = [provider.origin_id, late.canonicalId, early.canonicalId]
+    matrix = await provider.matrix(ids, ids, "DRIVE", prefs.startAt)
+    days, *_ = await schedule([late, early], prefs, set(ids[1:]), provider.origin_id, provider, matrix)
+    assert [stop.place.canonicalId for stop in days[0].stops] == [early.canonicalId, late.canonicalId]
+
+
+async def test_priority_weights_change_rank_and_keep_activity_evidence(prefs):
+    shore, coffee, food, *_ = await DemoProvider().search(prefs)
+    prefs.weights = Weights(vibe=10, price=0, reviews=0, proximity=0)
+    ranked = rank([food, shore], demo_dna(), prefs, [])
+    assert ranked[0] is shore
+    assert shore.score == 100 and shore.activityMatches[0].score == 10
+
+    prefs.weights = Weights(vibe=0, price=10, reviews=0, proximity=0)
+    ranked = rank([shore, coffee], demo_dna(), prefs, [])
+    assert ranked[0] is coffee
+    assert shore.score == 0 and shore.price.maxVnd is None
+
+
+def test_destination_proximity_uses_destination_distance(prefs):
+    place_near_dest, place_near_origin = DemoProvider().places[:2] if hasattr(DemoProvider(), "places") else (None, None)
+    from app.schemas import Place, Location, Source
+    now = prefs.startAt
+    near_dest = Place(
+        canonicalId="geoapify:dest_near", name="Điểm gần đích", category="cafe",
+        location=Location(lat=10.34, lng=107.08), sources=[Source(provider="geoapify_places", fetchedAt=now, status="live")],
+        dataStatus="live", distanceFromOriginMeters=110000, distanceFromDestinationMeters=2000,
+    )
+    near_orig = Place(
+        canonicalId="geoapify:orig_near", name="Điểm gần xuất phát", category="cafe",
+        location=Location(lat=10.77, lng=106.70), sources=[Source(provider="geoapify_places", fetchedAt=now, status="live")],
+        dataStatus="live", distanceFromOriginMeters=2000, distanceFromDestinationMeters=110000,
+    )
+    one_way = prefs.model_copy(update={"tripEnd": "destination", "weights": Weights(vibe=0, price=0, reviews=0, proximity=100)})
+    ranked = rank([near_orig, near_dest], demo_dna(), one_way, [])
+    assert ranked[0].canonicalId == "geoapify:dest_near"
+    assert ranked[0].score > ranked[1].score
+
+
+async def test_geoapify_quote_cache_reuses_same_route(prefs):
+    from unittest.mock import AsyncMock
+    from app.providers.geoapify_routes import GeoapifyRoutesProvider
+    from app.schemas import Location
+
+    places = AsyncMock()
+    places.coordinate.side_effect = lambda pid: Location(lat=10.77, lng=106.70) if pid == "a" else Location(lat=10.34, lng=107.08)
+    http = AsyncMock()
+    http.settings = Settings(map_provider="geoapify", geoapify_api_key="test")
+    http.request.return_value = {"features": [{"properties": {"distance": 5000, "time": 600}, "geometry": {}}]}
+    provider = GeoapifyRoutesProvider(http, places)
+    leg1 = await provider.quote("a", "b", "DRIVE", prefs.startAt)
+    leg2 = await provider.quote("a", "b", "DRIVE", prefs.startAt + timedelta(hours=1))
+    assert http.request.await_count == 1
+    assert leg1.distanceMeters == leg2.distanceMeters == 5000
+    assert leg2.departureTime == prefs.startAt + timedelta(hours=1)
+
+
+def test_chat_budget_parsing_handles_shorthand_and_hundreds():
+    from app.schemas import ChatDraft, ChatRequest
+    from app.services.chat import chat
+
+    for text, expected in [("1tr5", 1_500_000), ("500k", 500_000), ("5 trăm nghìn", 500_000), ("2 triệu", 2_000_000)]:
+        res = chat(ChatRequest(message=text, field="budgetVnd", draft=ChatDraft()))
+        assert res["draft"]["budgetVnd"] == expected
+
+
+async def test_empty_group_plan_marked_infeasible(prefs, monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.schemas import ExperienceGroup
+
+    dna = demo_dna()
+    dna.groups = [ExperienceGroup(title="Nhóm thử nghiệm", scope="same_venue", activityIndices=[0, 1], requiredIndices=[0, 1], status="confirmed", context="x", evidence="y")]
+    pipeline = Pipeline(Settings(demo_provider=False, map_provider="geoapify", geoapify_api_key="test"))
+    try:
+        monkeypatch.setattr(pipeline.geo, "resolve_trip", AsyncMock(return_value=await DemoProvider().search(prefs) and __import__("app.domain.geo_filter", fromlist=["TripRoute"]).TripRoute(
+            origin=__import__("app.schemas", fromlist=["TripPoint"]).TripPoint(id="geoapify:origin", name="TP.HCM", location=__import__("app.schemas", fromlist=["Location"]).Location(lat=10.77, lng=106.70)),
+            destination=__import__("app.schemas", fromlist=["TripPoint"]).TripPoint(id="geoapify:dest", name="Vũng Tàu", location=__import__("app.schemas", fromlist=["Location"]).Location(lat=10.34, lng=107.08)),
+            distance=__import__("app.schemas", fromlist=["TripDistance"]).TripDistance(distanceMeters=10000, durationSeconds=600, source="geoapify_routes"),
+        )))
+        place = (await DemoProvider().search(prefs))[0].model_copy(update={"canonicalId": "geoapify:closed_hours", "dataStatus": "live", "openWindows": []})
+        monkeypatch.setattr(pipeline.place_pool, "discover", AsyncMock(return_value=([place], [])))
+        monkeypatch.setattr(pipeline.place_pool, "details", AsyncMock(return_value=([place], [])))
+        monkeypatch.setattr(pipeline.place_pool, "add_evidence", AsyncMock(return_value=None))
+        monkeypatch.setattr(pipeline.geo, "origin_matrix", AsyncMock(return_value={("geoapify:origin", "geoapify:closed_hours"): __import__("app.schemas", fromlist=["RouteLeg"]).RouteLeg(fromPlaceId="geoapify:origin", toPlaceId="geoapify:closed_hours", mode="DRIVE", departureTime=prefs.startAt, distanceMeters=1000, durationSeconds=100, routeStatus="OK", source="geoapify_routes")}))
+        monkeypatch.setattr(pipeline, "routes", DemoProvider())
+        monkeypatch.setattr("app.services.pipeline.gather_group_offers", AsyncMock(return_value=([], [])))
+        monkeypatch.setattr("app.services.pipeline.pair_matrix", AsyncMock(return_value={}))
+        monkeypatch.setattr(pipeline.place_pool.serpapi, "photos", AsyncMock(return_value=False))
+        plan = await pipeline.build_plan(prefs, dna)
+        assert plan.days == []
+        assert plan.feasibility == "INFEASIBLE"
+    finally:
+        await pipeline.close()
+
+
+async def test_replan_update_preferences_preserves_locked_stops(prefs):
+    pipeline = Pipeline(Settings(demo_provider=True))
+    try:
+        plan = await pipeline.generate(prefs)
+        stop_id = plan.days[0].stops[0].place.canonicalId
+        locked = await replan(ReplanRequest(plan=plan, action="lock", placeId=stop_id), pipeline)
+        new_prefs = locked.preferences.model_copy(update={"dayEndHour": 19, "mustVisit": []})
+        updated = await replan(ReplanRequest(plan=locked, action="update_preferences", preferences=new_prefs), pipeline)
+        assert any(s.locked and s.place.canonicalId == stop_id for d in updated.days for s in d.stops)
+    finally:
+        await pipeline.close()
+
+
+def test_vietnamese_diacritic_minimal_pairs_no_false_positives():
+    from app.domain.experience import activity_kind, classify_activity_profile
+    from app.domain.planner import _time_context_adjustment
+    from app.schemas import Location, Place, VideoActivity
+    from app.timezones import VN
+    from datetime import datetime
+
+    walk = VideoActivity(name="Dạo quanh thành phố và đường phố", startSeconds=0, endSeconds=60, features=[], tags=["explore"])
+    walk_prof = classify_activity_profile(walk)
+    assert walk_prof.domain != "dining"
+    assert "main_meal" not in walk_prof.subtypes
+
+    in_place = VideoActivity(name="Ăn tại chỗ", startSeconds=0, endSeconds=60, features=[], tags=["food"])
+    assert activity_kind(in_place) == "restaurant"
+    photo_spot = VideoActivity(name="Ghé chỗ chụp hình", startSeconds=0, endSeconds=60, features=[], tags=["explore"])
+    assert activity_kind(photo_spot) != "market"
+
+    stele = VideoActivity(name="Tham quan lâu đài và bia đá lịch sử", startSeconds=0, endSeconds=60, features=[], tags=["explore"])
+    stele_prof = classify_activity_profile(stele)
+    assert stele_prof.domain == "culture_heritage"
+    assert "beverage_social" not in stele_prof.subtypes
+
+    incense = VideoActivity(name="Thắp hương cầu bình an", startSeconds=0, endSeconds=60, features=[], tags=["explore"])
+    incense_prof = classify_activity_profile(incense)
+    assert "architecture_exploration" not in incense_prof.subtypes
+
+    # Restaurant named "Nhà hàng Phố Núi" must not be treated as a morning breakfast shop ("phở")
+    pho_nui = Place(
+        canonicalId="geoapify:pho_nui", name="Nhà hàng Phố Núi", category="catering.restaurant",
+        location=Location(lat=11.94, lng=108.44), tags=["food", "restaurant"], sources=[], dataStatus="live",
+    )
+    morning_arrival = datetime(2026, 11, 25, 8, 30, tzinfo=VN)
+    assert _time_context_adjustment(pho_nui, morning_arrival, []) < 0
+
+
+def test_vision_instructions_include_all_taxonomy_subcategories_and_provider_tree():
+    from app.domain.experience import classify_place_profile, load_taxonomy
+    from app.schemas import Location, Place
+    from app.services.ai_vision import VISION_INSTRUCTIONS
+
+    tax = load_taxonomy()
+    for sub_slug in tax["subcategories"]:
+        assert sub_slug in VISION_INSTRUCTIONS
+
+    mongo_land = Place(
+        canonicalId="geoapify:mongo", name="Mongo Land", category="entertainment.theme_park",
+        location=Location(lat=11.9, lng=108.4), tags=["explore"], sources=[], dataStatus="live",
+    )
+    assert "amusement" in classify_place_profile(mongo_land).subtypes
+
+    lululola = Place(
+        canonicalId="geoapify:lululola", name="Lululola", category="tourism.attraction",
+        reviewHighlights=[{"snippet": "Sân khấu nhạc sống acoustic ngắm hoàng hôn trên đồi Đà Lạt"}],
+        location=Location(lat=11.9, lng=108.4), tags=["explore"], sources=[], dataStatus="live",
+    )
+    lulu_prof = classify_place_profile(lululola)
+    assert "live_music" in lulu_prof.subtypes
+    assert "sunset" in lulu_prof.time_contexts
+
+    tran_le_xuan = Place(
+        canonicalId="geoapify:tlx", name="Biệt điện Trần Lệ Xuân", category="tourism.sights.castle",
+        location=Location(lat=11.9, lng=108.4), tags=["explore"], sources=[], dataStatus="live",
+    )
+    assert "historical_exploration" in classify_place_profile(tran_le_xuan).subtypes
+
+    ho_xuan_huong = Place(
+        canonicalId="geoapify:hxh", name="Hồ Xuân Hương", category="natural.water",
+        location=Location(lat=11.9, lng=108.4), tags=["nature", "explore"], sources=[], dataStatus="live",
+    )
+    hxh_prof = classify_place_profile(ho_xuan_huong)
+    assert "scenic_viewing" in hxh_prof.subtypes
+    assert "lake_view" in hxh_prof.facets.get("view", ())
+
+    domaine = Place(
+        canonicalId="geoapify:domaine", name="Domaine de Marie", category="religion.place_of_worship",
+        location=Location(lat=11.9, lng=108.4), tags=["explore"], sources=[], dataStatus="live",
+    )
+    assert "religious_site_visit" in classify_place_profile(domaine).subtypes
+
+
+async def test_ai_place_tagger_and_disneyland_matching(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.config import Settings
+    from app.domain.experience import classify_activity_profile, classify_place_profile, hierarchical_similarity
+    from app.providers.http import ProviderHTTP
+    from app.schemas import Location, Place, VideoActivity
+    from app.services import place_tagger
+
+    place_tagger._PLACE_TAG_CACHE.clear()
+    disneyland = VideoActivity(
+        name="Đi Disneyland",
+        startSeconds=1000, endSeconds=1500,
+        features=["entertainment.amusement.theme_park", "mood:wonder", "aesthetic:colorful"],
+        tags=["explore", "aesthetic"],
+    )
+    dino_park = Place(
+        canonicalId="goong:dino_dalat",
+        name="Công viên Khủng Long Đà Lạt",
+        category="point_of_interest",
+        location=Location(lat=11.9, lng=108.4),
+        tags=["explore"],
+        sources=[],
+        dataStatus="live",
+    )
+    http = ProviderHTTP(Settings(demo_provider=False, gemini_api_key="test-key", groq_api_key=""))
+    try:
+        mock_ai = AsyncMock(return_value='{"items":[{"id":"goong:dino_dalat","features":["entertainment.amusement.theme_park","mood:wonder","aesthetic:colorful","setting:outdoor"]}]}')
+        monkeypatch.setattr(place_tagger, "request_gemini_json", mock_ai)
+        await place_tagger.tag_places_with_ai([dino_park], "Đà Lạt", http)
+        assert "entertainment.amusement.theme_park" in dino_park.experienceFeatures
+        assert "mood:wonder" in dino_park.experienceFeatures
+
+        # Second call uses cache without hitting AI again
+        dino_park_cached = dino_park.model_copy(update={"experienceFeatures": []})
+        await place_tagger.tag_places_with_ai([dino_park_cached], "Đà Lạt", http)
+        assert mock_ai.await_count == 1
+        assert dino_park_cached.experienceFeatures == dino_park.experienceFeatures
+
+        score, label = hierarchical_similarity(
+            classify_activity_profile(disneyland),
+            classify_place_profile(dino_park),
+        )
+        assert score >= 8.5
+        assert "entertainment.amusement" in label
+    finally:
+        await http.close()

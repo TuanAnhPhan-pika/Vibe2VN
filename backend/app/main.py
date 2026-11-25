@@ -1,19 +1,29 @@
 import asyncio
-import json
-from datetime import datetime
+import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, File, Form, Query, Request, UploadFile
+from datetime import datetime
+from pathlib import Path as FilePath
+from typing import Literal
+from fastapi import FastAPI, File, Form, Path, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
-from app.config import get_settings
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from app.config import Settings, get_settings
+from app.domain.geo_filter import require_maps, validate_place_id
 from app.domain.replan import replan
 from app.errors import PlannerError
 from app.providers.foody import FoodyProvider
-from app.schemas import ChatRequest, MatrixRequest, Preferences, ReplanRequest, SearchRequest
+from app.schemas import (
+    ChatRequest, EnrichRequest, ExperienceDNA, MatrixRequest, MatrixResult, Photo, PhotoResult, Place,
+    PlaceEnrichmentResult, PlaceSearchResult, Plan, Preferences, PreviewRequest, ReplanRequest,
+    SearchRequest, TripDistance, TripDistanceRequest, VideoAnalysis,
+)
 from app.services.chat import chat
+from app.services.intent_parser import TripIntent, parse_wishes
 from app.services.pipeline import Pipeline
+from app.services.video_understanding import understand_video
+from app.timezones import VN
 
 settings = get_settings()
 pipeline_slots = asyncio.Semaphore(3)
@@ -30,6 +40,9 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_me
 
 @app.exception_handler(PlannerError)
 async def planner_error(request, exc):
+    logging.getLogger("uvicorn.error").warning(
+        "PlannerError %s (%s): %s | cause=%r", exc.code, exc.status, exc.message, exc.__cause__,
+    )
     return JSONResponse({"error": {"code": exc.code, "message": exc.message, "details": exc.details}}, status_code=exc.status)
 
 
@@ -42,8 +55,9 @@ async def validation_error(request, exc):
 async def no_store(request: Request, call_next):
     length = request.headers.get("content-length", "0")
     if not length.isdigit() or int(length) > 51 * 1024 * 1024:
-        return JSONResponse({"error": {"code": "REQUEST_TOO_LARGE", "message": "Request vượt giới hạn 51 MB.", "details": []}}, status_code=413)
-    response = await call_next(request)
+        response = JSONResponse({"error": {"code": "REQUEST_TOO_LARGE", "message": "Request vượt giới hạn 51 MB.", "details": []}}, status_code=413)
+    else:
+        response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
@@ -56,10 +70,25 @@ def health():
 
 @app.get("/api/providers/status")
 def provider_status():
+    map_status = "fixture" if settings.demo_provider else "configured_unverified" if settings.maps_configured else "missing_key"
+    map_name = "Geoapify" if settings.map_provider == "geoapify" else "Goong" if settings.map_provider == "goong" else "Google"
+    serp_active = (
+        settings.serpapi_api_key
+        and not settings.demo_provider
+        and (settings.map_provider == "geoapify" or (settings.map_provider == "goong" and settings.goong_use_serp_enrich))
+    )
     return {"demo": settings.demo_provider, "providers": [
-        {"provider": "google_places", "status": "fixture" if settings.demo_provider else "configured_unverified" if settings.google_maps_api_key else "missing_key", "message": "Google Places API (New)"},
-        {"provider": "google_routes", "status": "fixture" if settings.demo_provider else "configured_unverified" if settings.google_maps_api_key else "missing_key", "message": "Google Routes API"},
-        {"provider": "vision", "status": "fixture" if settings.demo_provider else "configured_unverified" if settings.openai_api_key else "missing_key", "message": "DNA minh họa" if settings.demo_provider else settings.vision_model},
+        {"provider": f"{settings.map_provider}_places", "status": map_status, "message": f"{map_name} Places"},
+        {"provider": f"{settings.map_provider}_routes", "status": map_status, "message": f"{map_name} Routing và Route Matrix"},
+        {"provider": "place_website", "status": "available" if not settings.demo_provider else "unavailable", "message": "Tra giá và điểm đánh giá có cấu trúc trên website của các điểm đã chọn."},
+        {"provider": "brave_place_rating", "status": "configured_unverified" if settings.brave_search_api_key and not settings.demo_provider else "unavailable", "message": "Tra đánh giá theo tên và tọa độ của điểm đã chọn."},
+        {"provider": "serpapi", "status": "configured_unverified" if serp_active else "unavailable", "message": "Bổ sung đánh giá và chi tiêu do khách báo sau khi xác minh địa chỉ."},
+        {"provider": "viator", "status": "configured_unverified" if settings.viator_api_key and not settings.demo_provider else "unavailable", "message": "Tìm gói theo nhóm hoạt động, phần bao gồm, lịch, giá từ và điểm đánh giá."},
+        {"provider": "vision", "status": "fixture" if settings.demo_provider else "configured_unverified" if settings.vision_configured else "missing_key", "message": "DNA minh họa" if settings.demo_provider else settings.active_vision_model},
+        {"provider": "groq_vision", "status": "fixture" if settings.demo_provider else "configured_unverified" if settings.groq_api_key and settings.frame_provider == "groq" else "unavailable", "message": f"{settings.groq_model} · đọc khung hình từ tệp hoặc link video trực tiếp."},
+        {"provider": "youtube", "status": "available" if not settings.demo_provider and settings.vision_provider == "gemini" and settings.vision_configured else "unavailable", "message": "Gemini đọc trực tiếp link video YouTube công khai khi được cấu hình."},
+        {"provider": "video_url", "status": "fixture" if settings.demo_provider else "available", "message": "Link HTTPS trực tiếp tới MP4, MOV hoặc WebM"},
+        {"provider": "video_connector", "status": "configured_unverified" if settings.video_connector_url else "unavailable", "message": "Connector được cấp quyền cho YouTube, TikTok, Instagram hoặc Facebook"},
         FoodyProvider(settings).status(),
     ]}
 
@@ -69,22 +98,58 @@ def chat_message(request: ChatRequest):
     return chat(request)
 
 
-@app.post("/api/analyze-and-plan")
+@app.post("/api/trips/distance", response_model=TripDistance, tags=["Trips"])
+async def trip_distance(request: TripDistanceRequest):
+    async with pipeline_slots:
+        pipeline = Pipeline(settings)
+        try:
+            prefs = Preferences(**request.model_dump(), startAt=datetime.now(VN))
+            return (await pipeline.geo.resolve_trip(prefs)).distance
+        finally:
+            await pipeline.close()
+
+
+@app.post("/api/video/analyze", response_model=VideoAnalysis, tags=["Video"], summary="A · Phân tích tệp hoặc URL video")
+async def analyze_video(
+    video: UploadFile | None = File(None),
+    videoUrl: str | None = Form(None, max_length=2048),
+    useDemoVideo: bool = Form(False),
+):
+    async with pipeline_slots:
+        pipeline = Pipeline(settings)
+        try:
+            dna, source = await asyncio.wait_for(
+                understand_video(video, pipeline.http, video_url=videoUrl, use_demo=useDemoVideo), timeout=240
+            )
+            return VideoAnalysis(dna=dna, videoSource=source)
+        except asyncio.TimeoutError as exc:
+            raise PlannerError("PIPELINE_TIMEOUT", "Phân tích video quá thời gian cho phép.", 504) from exc
+        finally:
+            await pipeline.close()
+            if video:
+                await video.close()
+
+
+@app.post("/api/intents/parse", response_model=TripIntent, tags=["Intent"], summary="B · Tách ràng buộc và sở thích")
+def parse_trip_intent(preferences: Preferences):
+    return parse_wishes(preferences)
+
+
+@app.post("/api/analyze-and-plan", response_model=Plan, tags=["Trips"], summary="Tạo lịch từ tệp hoặc URL video")
 @app.post("/api/trips/generate", include_in_schema=False)
-async def analyze_and_plan(preferences: str = Form(..., max_length=16000), video: UploadFile | None = File(None)):
+async def analyze_and_plan(
+    preferences: str = Form(..., max_length=16000),
+    video: UploadFile | None = File(None),
+    videoUrl: str | None = Form(None, max_length=2048),
+):
     try:
         prefs = Preferences.model_validate_json(preferences)
     except ValidationError as exc:
         raise PlannerError("INVALID_PREFERENCES", "Kiểm tra lại điều kiện chuyến đi, ngày giờ và trọng số.", 422, [{"field": ".".join(map(str, e["loc"])), "message": e["msg"]} for e in exc.errors()]) from exc
-    if video:
-        if video.content_type not in ("video/mp4", "video/webm", "video/quicktime"):
-            raise PlannerError("VIDEO_TYPE", "Chỉ hỗ trợ MP4, MOV và WebM.", 422)
-        if video.size is not None and (video.size == 0 or video.size > 50 * 1024 * 1024):
-            raise PlannerError("VIDEO_SIZE", "Video cần có dữ liệu và không quá 50 MB.", 413)
     async with pipeline_slots:
         pipeline = Pipeline(settings)
         try:
-            return await asyncio.wait_for(pipeline.generate(prefs, video), timeout=240)
+            return await asyncio.wait_for(pipeline.generate(prefs, video, video_url=videoUrl), timeout=240)
         except asyncio.TimeoutError as exc:
             raise PlannerError("PIPELINE_TIMEOUT", "Nguồn dữ liệu phản hồi quá chậm. Hãy thử lại.", 504) from exc
         finally:
@@ -93,7 +158,7 @@ async def analyze_and_plan(preferences: str = Form(..., max_length=16000), video
                 await video.close()
 
 
-@app.post("/api/replan")
+@app.post("/api/replan", response_model=Plan, tags=["Trips"], summary="Tính lại lịch và trả phiên bản mới")
 @app.post("/api/trips/replan", include_in_schema=False)
 async def replan_trip(request: ReplanRequest):
     async with pipeline_slots:
@@ -106,63 +171,207 @@ async def replan_trip(request: ReplanRequest):
             await pipeline.close()
 
 
-@app.post("/api/places/search")
+@app.post("/api/places/search", response_model=PlaceSearchResult, tags=["Places"], summary="C/D · Tìm và lọc theo km đường bộ")
 async def search_places(request: SearchRequest):
     pipeline = Pipeline(settings)
     try:
-        from app.domain.geo_filter import filter_by_road
-        if settings.demo_provider:
-            candidates = await pipeline.demo.search(request.preferences)
-            origin = pipeline.demo.origin_id
-        else:
-            if not settings.google_maps_api_key:
-                raise PlannerError("GOOGLE_NOT_CONFIGURED", "Chưa có Google API key.", 503)
-            resolved = await pipeline.places.resolve(request.preferences.origin, request.preferences)
-            origin = resolved[0].canonicalId
-            candidates = await pipeline.places.search(f"{request.query} {request.preferences.region}", request.preferences, resolved[0].location)
-        matrix = await pipeline.routes.matrix([origin], [p.canonicalId for p in candidates], request.preferences.travelMode, request.preferences.startAt)
-        valid, warnings = filter_by_road(candidates, origin, matrix, request.preferences, set())
+        valid, warnings = await pipeline.search_places(request.query, request.preferences)
         return {"places": valid, "warnings": warnings}
     finally:
         await pipeline.close()
 
 
-@app.post("/api/routes/matrix")
+@app.post("/api/places/enrich", response_model=PlaceEnrichmentResult, tags=["Places"], summary="D · Lấy chi tiết các Place ID")
+async def enrich_places(request: EnrichRequest):
+    pipeline = Pipeline(settings)
+    try:
+        places, missing = await pipeline.place_pool.enrich(list(dict.fromkeys(request.placeIds)), request.preferences)
+        warnings = pipeline.place_pool.evidence_warnings
+        return {
+            "places": places,
+            "unavailablePlaceIds": missing,
+            "dataStatus": "fixture" if settings.demo_provider else "partial" if missing or warnings else "live",
+            "warnings": warnings,
+        }
+    finally:
+        await pipeline.close()
+
+
+@app.post("/api/trips/preview", response_model=Plan, tags=["Trips"])
+@app.post("/api/itinerary/optimize", response_model=Plan, tags=["Trips"], summary="G · Tính lịch từ các Place ID")
+async def preview_trip(request: PreviewRequest):
+    # Without video evidence, preview scores only the preferences and provider data.
+    dna = request.dna or ExperienceDNA(scenes=[], mood=[], activityTags=[], aestheticTags=[], unknowns=["Yêu cầu kiểm tra lịch chưa cung cấp đặc trưng video."], confidence=0)
+    async with pipeline_slots:
+        pipeline = Pipeline(settings)
+        try:
+            return await asyncio.wait_for(
+                pipeline.build_plan(request.preferences, dna, place_ids=list(dict.fromkeys(request.placeIds))),
+                timeout=180,
+            )
+        except asyncio.TimeoutError as exc:
+            raise PlannerError("PIPELINE_TIMEOUT", "Chưa kiểm tra được lịch trong thời gian cho phép.", 504) from exc
+        finally:
+            await pipeline.close()
+
+
+@app.post("/api/routes/matrix", response_model=MatrixResult, tags=["Routes"], summary="F · Tra ma trận tuyến theo phương tiện")
+@app.post("/api/routes/estimate", include_in_schema=False)
 async def route_matrix(request: MatrixRequest):
     pipeline = Pipeline(settings)
     try:
-        if not settings.demo_provider and (not settings.google_maps_api_key or any(not p.startswith('google:') or '/' in p for p in request.origins + request.destinations)):
-            raise PlannerError("INVALID_ROUTE_REQUEST", "Cần Google API key và các Google place ID hợp lệ.", 422)
+        if not settings.demo_provider:
+            require_maps(settings)
+            for place_id in request.origins + request.destinations:
+                validate_place_id(place_id, settings)
         matrix = await pipeline.routes.matrix(request.origins, request.destinations, request.mode, request.departureAt)
-        return {"elements": list(matrix.values()), "mode": request.mode, "dataStatus": "fixture" if settings.demo_provider else "live"}
+        partial = any(leg.routeStatus != "OK" for leg in matrix.values())
+        return {"elements": list(matrix.values()), "mode": request.mode, "dataStatus": "fixture" if settings.demo_provider else "partial" if partial else "live"}
     finally:
         await pipeline.close()
 
 
-@app.get("/api/places/{place_id}/operational")
-async def operational_place(place_id: str, visitAt: datetime = Query(...)):
+@app.get("/api/places/{place_id}/operational", response_model=Place, tags=["Places"])
+async def operational_place(place_id: str, visitAt: AwareDatetime = Query(...)):
     prefs = Preferences(origin="TP.HCM", region="Vũng Tàu", startAt=visitAt)
     pipeline = Pipeline(settings)
     try:
-        if settings.demo_provider:
-            matches = [p for p in await pipeline.demo.search(prefs) if p.canonicalId == place_id]
-            if not matches:
-                raise PlannerError("PLACE_NOT_FOUND", "Không có địa điểm trong bộ mẫu.", 404)
-            return matches[0]
-        if not settings.google_maps_api_key:
-            raise PlannerError("GOOGLE_NOT_CONFIGURED", "Chưa có Google API key.", 503)
-        return await pipeline.places.details(place_id, prefs)
+        return await pipeline.place_pool.operational_place(place_id, prefs)
     finally:
         await pipeline.close()
 
 
-@app.get("/api/photos")
+@app.get("/api/places/{place_id}/photos", response_model=list[Photo], tags=["Places"])
+async def place_photos(
+    place_id: str,
+    region: str = Query(..., min_length=2, max_length=200),
+    visitAt: AwareDatetime = Query(...),
+):
+    if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not settings.serpapi_api_key:
+        raise PlannerError("PHOTO_UNAVAILABLE", "Nguồn ảnh Google Maps chưa được cấu hình.", 503)
+    prefs = Preferences(origin=region, region=region, startAt=visitAt)
+    async with pipeline_slots:
+        pipeline = Pipeline(settings)
+        try:
+            place = await pipeline.place_pool.operational_place(place_id, prefs)
+            await pipeline.place_pool.serpapi.photos([place], region)
+            return place.photos
+        finally:
+            await pipeline.close()
+
+
+@app.get("/api/places/{provider}/{provider_id}", include_in_schema=False)
+async def provider_place(visitAt: AwareDatetime = Query(...), provider: str = Path(..., pattern="^(geoapify|google|goong|fixture)$"), provider_id: str = Path(...)):
+    return await operational_place(f"{provider}:{provider_id}", visitAt)
+
+
+@app.get("/api/photos", response_model=PhotoResult, tags=["Places"])
 async def photo_url(ref: str = Query(..., max_length=1000)):
-    if settings.demo_provider or not settings.google_maps_api_key:
-        raise PlannerError("PHOTO_UNAVAILABLE", "Không có ảnh live trong chế độ hiện tại.", 404)
     pipeline = Pipeline(settings)
     try:
-        raw = await pipeline.places.photo(ref)
-        return {"url": raw.get("photoUri")}
+        return {"url": await pipeline.place_pool.photo(ref)}
     finally:
         await pipeline.close()
+
+
+class AdminConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    demo_provider: bool | None = None
+    map_provider: Literal["google", "geoapify", "goong"] | None = None
+    require_opening_hours: bool | None = None
+    goong_use_serp_enrich: bool | None = None
+    vision_provider: Literal["openai", "gemini"] | None = None
+    file_vision_provider: Literal["openai", "gemini", "groq"] | None = None
+    top_n: int | None = Field(default=None, ge=4, le=20)
+
+
+def _admin_config_payload() -> dict:
+    return {
+        "demo_provider": settings.demo_provider,
+        "map_provider": settings.map_provider,
+        "require_opening_hours": settings.require_opening_hours,
+        "goong_use_serp_enrich": settings.goong_use_serp_enrich,
+        "vision_provider": settings.vision_provider,
+        "file_vision_provider": settings.file_vision_provider or settings.vision_provider,
+        "top_n": settings.top_n,
+        "keys": {
+            "goong": len(settings.goong_api_keys),
+            "geoapify": bool(settings.geoapify_api_key),
+            "google_maps": bool(settings.google_maps_api_key),
+            "serpapi": len(settings.serpapi_api_keys),
+            "gemini": len(settings.gemini_api_keys),
+            "groq": bool(settings.groq_api_key),
+            "openai": bool(settings.openai_api_key),
+        },
+    }
+
+
+def _persist_env_updates(updates: dict[str, str]) -> None:
+    env_path = FilePath(__file__).resolve().parent.parent / ".env"
+    if not env_path.exists():
+        return
+    lines = env_path.read_text(encoding="utf-8").splitlines()
+    seen: set[str] = set()
+    output: list[str] = []
+    for line in lines:
+        if "=" in line and not line.strip().startswith("#"):
+            key = line.split("=", 1)[0].strip()
+            if key in updates:
+                output.append(f"{key}={updates[key]}")
+                seen.add(key)
+                continue
+        output.append(line)
+    for key, value in updates.items():
+        if key not in seen:
+            output.append(f"{key}={value}")
+    env_path.write_text("\n".join(output) + "\n", encoding="utf-8")
+
+
+@app.get("/api/admin/config", tags=["Admin"])
+def get_admin_config():
+    return _admin_config_payload()
+
+
+@app.post("/api/admin/config", tags=["Admin"])
+def update_admin_config(patch: AdminConfigUpdate):
+    global settings
+    env_updates: dict[str, str] = {}
+    field_updates: dict[str, object] = {}
+    mapping = {
+        "demo_provider": ("DEMO_PROVIDER", lambda v: "1" if v else "0"),
+        "map_provider": ("MAP_PROVIDER", str),
+        "require_opening_hours": ("REQUIRE_OPENING_HOURS", lambda v: "true" if v else "false"),
+        "goong_use_serp_enrich": ("GOONG_USE_SERP_ENRICH", lambda v: "true" if v else "false"),
+        "vision_provider": ("VISION_PROVIDER", str),
+        "file_vision_provider": ("FILE_VISION_PROVIDER", str),
+        "top_n": ("TOP_N", str),
+    }
+    for attr, value in patch.model_dump(exclude_none=True).items():
+        env_key, formatter = mapping[attr]
+        env_updates[env_key] = formatter(value)
+        field_updates[attr] = value
+    if env_updates:
+        _persist_env_updates(env_updates)
+        get_settings.cache_clear()
+        settings = settings.model_copy(update=field_updates)
+    return _admin_config_payload()
+
+
+_GOONG_STYLE_CACHE: dict[str, dict] = {}
+
+
+@app.get("/api/map/goong-style", tags=["Map"])
+async def get_goong_map_style():
+    key = settings.goong_maptiles_key.strip()
+    if not key:
+        raise PlannerError("MAP_STYLE_UNAVAILABLE", "Chưa cấu hình Goong Map Tiles key.", 404)
+    if cached := _GOONG_STYLE_CACHE.get(key):
+        return cached
+    import httpx
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        res = await client.get("https://tiles.goong.io/assets/goong_map_web.json", params={"api_key": key})
+        if not res.is_success:
+            raise PlannerError("MAP_STYLE_UNAVAILABLE", "Không tải được style bản đồ Goong.", 502)
+        style = res.json()
+        _GOONG_STYLE_CACHE[key] = style
+        return style

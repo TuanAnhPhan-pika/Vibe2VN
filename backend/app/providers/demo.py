@@ -2,8 +2,8 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 from app.errors import PlannerError
-from app.schemas import ExperienceDNA, Location, OpenWindow, Place, Price, RouteLeg, Source
-from app.providers.google_places import VN
+from app.schemas import ExperienceDNA, Location, OpenWindow, Place, Price, RouteLeg, Source, VideoActivity
+from app.timezones import VN
 
 # Synthetic test data, never reported as measured road distances or live Google data.
 DISTANCE_KM = [112, 115, 116, 118, 121, 114]
@@ -14,6 +14,7 @@ PAIR_MIN = {"DRIVE": 3, "TWO_WHEELER": 4, "WALK": 15}
 
 class DemoProvider:
     origin_id = "fixture:origin"
+    destination_id = "fixture:destination"
 
     def __init__(self):
         self.rows = json.loads((Path(__file__).parents[1] / "fixtures/places.json").read_text(encoding="utf-8"))
@@ -43,6 +44,11 @@ class DemoProvider:
     async def quote(self, a, b, mode, departure):
         if a == b:
             km, minutes = 0, 0
+        elif {a, b} == {self.origin_id, self.destination_id}:
+            km, minutes = 110, MODES[mode][0]
+        elif self.destination_id in (a, b) and (place := b if a == self.destination_id else a) in self.ids:
+            km = PAIR_KM[0][self.ids.index(place)] + 1
+            minutes = km * PAIR_MIN[mode]
         elif a == self.origin_id and b in self.ids:
             idx = self.ids.index(b)
             km, minutes = DISTANCE_KM[idx], MODES[mode][idx]
@@ -58,4 +64,13 @@ class DemoProvider:
 
 
 def demo_dna():
-    return ExperienceDNA(scenes=["Biển", "Cà phê", "Dạo bộ"], mood=["thư giãn", "chậm rãi"], activityTags=["sea", "cafe", "nature"], aestheticTags=["quiet", "slow"], unknowns=["DNA minh họa, chưa phân tích nội dung video của bạn."], confidence=0.0)
+    return ExperienceDNA(
+        scenes=["Biển", "Cà phê", "Dạo bộ"], mood=["thư giãn", "chậm rãi"],
+        activityTags=["sea", "cafe", "nature"], aestheticTags=["quiet", "slow"],
+        unknowns=["DNA minh họa, chưa phân tích nội dung video của bạn."], confidence=0.0,
+        activities=[
+            VideoActivity(name="Ngắm biển", startSeconds=0, endSeconds=8, features=["Bờ biển yên tĩnh"], tags=["sea", "quiet"]),
+            VideoActivity(name="Uống cà phê", startSeconds=8, endSeconds=16, features=["Quán ven biển"], tags=["cafe", "sea"]),
+            VideoActivity(name="Dạo bộ", startSeconds=16, endSeconds=24, features=["Đường dạo gần thiên nhiên"], tags=["nature", "explore"]),
+        ],
+    )

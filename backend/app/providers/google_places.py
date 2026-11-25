@@ -1,17 +1,17 @@
-import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from urllib.parse import quote
 from app.errors import PlannerError
 from app.schemas import Location, OpenWindow, Photo, Place, Preferences, Price, Source
-
-VN = timezone(timedelta(hours=7))
+from app.timezones import VN
 SEARCH_MASK = "places.id,places.displayName,places.location,places.formattedAddress,places.primaryType,places.businessStatus,places.googleMapsUri"
-DETAIL_MASK = "id,displayName,location,formattedAddress,primaryType,businessStatus,currentOpeningHours,regularOpeningHours,rating,userRatingCount,reviews,photos,priceRange,googleMapsUri,attributions,utcOffsetMinutes"
+DETAIL_MASK = "id,displayName,location,formattedAddress,primaryType,businessStatus,currentOpeningHours,regularOpeningHours,rating,userRatingCount,reviews,photos,priceLevel,priceRange,googleMapsUri,attributions,utcOffsetMinutes"
 TYPE_TAGS = {
     "cafe": ["cafe", "slow", "aesthetic"], "restaurant": ["food", "local"],
     "seafood_restaurant": ["food", "sea"], "beach": ["sea", "nature"],
     "tourist_attraction": ["explore"], "park": ["nature", "quiet"],
-    "lodging": ["stay", "relax"],
+    "lodging": ["stay", "relax"], "coffee_shop": ["cafe", "slow"],
+    "live_music_venue": ["music"], "concert_hall": ["music"],
+    "hiking_area": ["nature", "explore"], "observation_deck": ["nature", "aesthetic"],
 }
 
 
@@ -20,21 +20,40 @@ def opening_windows(raw: dict, prefs: Preferences, fetched_at: datetime):
     start = prefs.startAt.astimezone(VN).replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=prefs.days)
     today = fetched_at.astimezone(VN).replace(hour=0, minute=0, second=0, microsecond=0)
+    horizon = today + timedelta(days=7)
     current = raw.get("currentOpeningHours", {})
-    use_current = start >= today and end <= today + timedelta(days=7) and "periods" in current
-    hours = current if use_current else raw.get("regularOpeningHours", {})
-    periods = hours.get("periods", [])
-    if not periods:
-        return [], "CURRENT_NEXT_7_DAYS" if use_current else "MISSING"
+    regular = raw.get("regularOpeningHours", {}).get("periods", [])
+    current_start, current_end = max(start, today), min(end, horizon)
+    if "periods" not in current or current_start >= current_end:
+        return expand_periods(regular, start, end), "REGULAR_ONLY" if regular else "MISSING"
+    if current_start == start and current_end == end:
+        return expand_periods(current["periods"], start, end), "CURRENT_NEXT_7_DAYS"
+
+    # A trip can cross Google's coverage boundary. Keep its special hours authoritative
+    # wherever they are available, including days with no opening period.
+    sections = [(current_start, current_end, current["periods"])]
+    if start < current_start:
+        sections.append((start, current_start, regular))
+    if current_end < end:
+        sections.append((current_end, end, regular))
+    windows = [
+        OpenWindow(start=max(lo, window.start), end=min(hi, window.end))
+        for lo, hi, periods in sorted(sections)
+        for window in expand_periods(periods, lo, hi)
+    ]
+    return windows, "REGULAR_ONLY" if regular else "UNVERIFIED"
+
+
+def expand_periods(periods, start, end):
     windows = []
     for period in periods:
         opened, closed = period.get("open", {}), period.get("close")
-        if not closed and opened.get("day") == 0 and opened.get("hour", 0) == 0 and opened.get("minute", 0) == 0:
+        if not closed and len(periods) == 1 and opened.get("day") == 0 and opened.get("hour", 0) == 0 and opened.get("minute", 0) == 0 and not opened.get("truncated"):
             windows.append(OpenWindow(start=start, end=end + timedelta(days=1)))
             continue
         if not closed:
             continue  # A truncated or incomplete interval is not proof of 24h opening.
-        for offset in range(-7, prefs.days + 1):
+        for offset in range(-7, (end - start).days + 1):
             day = start + timedelta(days=offset)
             if "date" in opened:
                 d = opened["date"]
@@ -53,7 +72,18 @@ def opening_windows(raw: dict, prefs: Preferences, fetched_at: datetime):
                     cl += timedelta(days=1)
             if cl > start and op < end:
                 windows.append(OpenWindow(start=op, end=cl))
-    return windows, "CURRENT_NEXT_7_DAYS" if use_current else "REGULAR_ONLY"
+    return windows
+
+
+def review_highlight(review):
+    author = review.get("authorAttribution", {})
+    return {
+        "text": review.get("text", {}).get("text", ""),
+        "author": author.get("displayName", ""),
+        "authorUrl": author.get("uri"),
+        "authorPhoto": author.get("photoUri"),
+        "sourceUrl": review.get("googleMapsUri"),
+    }
 
 
 def normalize(raw: dict, prefs: Preferences, *, details=False):
@@ -76,9 +106,13 @@ def normalize(raw: dict, prefs: Preferences, *, details=False):
         businessStatus=raw.get("businessStatus", "UNKNOWN"),
         openNow=raw.get("currentOpeningHours", {}).get("openNow"), openWindows=windows,
         openingHoursQuality=quality, hoursFetchedAt=now if details else None,
-        rating=raw.get("rating"), ratingCount=raw.get("userRatingCount"), price=price,
-        photos=[Photo(ref=p["name"], attributions=[a.get("displayName", "") for a in p.get("authorAttributions", [])]) for p in raw.get("photos", [])[:3]],
-        reviewHighlights=[{"text": r.get("text", {}).get("text", ""), "author": r.get("authorAttribution", {}).get("displayName", ""), "sourceUrl": r.get("googleMapsUri")} for r in raw.get("reviews", [])[:5]],
+        rating=raw.get("rating"), ratingCount=raw.get("userRatingCount"), priceLevel=raw.get("priceLevel"), price=price,
+        photos=[
+            Photo(ref=p["name"], attributions=[a.get("displayName", "") for a in p.get("authorAttributions", [])],
+                  authors=p.get("authorAttributions", []), mapsUrl=p.get("googleMapsUri"))
+            for p in raw.get("photos", [])[:3] if p.get("name")
+        ],
+        reviewHighlights=[review_highlight(r) for r in raw.get("reviews", [])[:5]],
         mapsUrl=raw.get("googleMapsUri"), dataStatus="live",
         sources=[Source(provider="google_places", fetchedAt=now, status="live", attribution="Google Maps" + (f"; {attribution}" if attribution else ""), url=raw.get("googleMapsUri"))],
     )
@@ -110,10 +144,6 @@ class GooglePlacesProvider:
             raise PlannerError("INVALID_PLACE_ID", "ID địa điểm Google không hợp lệ.", 422)
         raw = await self.http.request("GET", f"https://places.googleapis.com/v1/places/{quote(canonical_id[7:], safe='')}", headers=self.headers(DETAIL_MASK))
         return normalize(raw, prefs, details=True)
-
-    async def hydrate(self, candidates, prefs):
-        results = await asyncio.gather(*(self.details(p.canonicalId, prefs) for p in candidates), return_exceptions=True)
-        return [p for p in results if isinstance(p, Place)], [str(p) for p in results if isinstance(p, Exception)]
 
     async def photo(self, ref):
         parts = ref.split("/")

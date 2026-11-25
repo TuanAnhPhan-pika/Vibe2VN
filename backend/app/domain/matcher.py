@@ -1,22 +1,320 @@
 import math
+import re
+from collections import Counter
+
+from app.domain.experience import (
+    activity_kind,
+    classify_activity_profile,
+    classify_place_profile,
+    hierarchical_similarity,
+    venue_kind,
+)
+from app.domain.visit_cost import trip_price
+from app.errors import PlannerError
+from app.schemas import ActivityMatch, ExperienceDNA, Place, Preferences
+from app.services.intent_parser import plain
 
 
-def rank(candidates, dna, prefs, soft_tags):
-    wanted = set(dna.activityTags + dna.aestheticTags + soft_tags)
-    weights = prefs.weights.model_dump()
-    total = sum(weights.values())
+def _matches_avoid(place_name: str, target: str) -> bool:
+    norm_target = plain(target).strip()
+    if not norm_target:
+        return False
+    return bool(re.search(rf"(?:^|\b){re.escape(norm_target)}(?:\b|$)", plain(place_name)))
+
+
+def filter_avoided(candidates, avoid_names, locked):
+    allowed = []
     for place in candidates:
-        overlap = wanted & set(place.tags)
-        vibe = len(overlap) / max(1, len(wanted))
-        price = place.price.maxVnd
+        avoided = place.canonicalId in avoid_names or any(
+            _matches_avoid(place.name, name) for name in avoid_names if name
+        )
+        if avoided and place.canonicalId in locked:
+            raise PlannerError(
+                "CONTRADICTORY_CONSTRAINTS",
+                "Một địa điểm vừa bắt buộc vừa nằm trong danh sách tránh. Hãy sửa điều kiện.",
+            )
+        if not avoided:
+            allowed.append(place)
+    return allowed
+
+
+BUDGET_LABELS = {
+    "NO_PRICE": "chưa có dữ liệu giá xác minh cho ngân sách cứng",
+    "ABOVE_BUDGET": "giá vượt ngân sách cứng",
+}
+
+
+def budget_candidates(candidates, prefs, locked):
+    if not prefs.budgetHard:
+        return candidates, []
+    valid, rejected = [], []
+    for place in candidates:
+        price = trip_price(place.price, prefs.travelers)
+        if price is not None and price[1] <= prefs.budgetVnd:
+            valid.append(place)
+            continue
+        reason = "NO_PRICE" if price is None else "ABOVE_BUDGET"
+        if place.canonicalId in locked:
+            raise PlannerError("MUST_VISIT_CONFLICT", f"Chưa thể xếp điểm bắt buộc “{place.name}” trong ngân sách.", details=[{"placeId": place.canonicalId, "reason": reason}])
+        rejected.append(f"Loại {place.name}: {BUDGET_LABELS[reason]} ({reason}).")
+    return valid, rejected
+
+
+def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
+    if limit is None:
+        return ranked
+    required = [place for place in ranked if place.canonicalId in locked]
+    optional = [place for place in ranked if place.canonicalId not in locked]
+    if prefer_known_hours or dna is not None:
+        optional.sort(key=lambda place: (not place.openWindows if prefer_known_hours else False, not place.activityMatches, -place.score))
+        counts = Counter()
+        cluster_counts = Counter()
+        groups = {}
+        unique = {}
+        for place in optional:
+            kind = (
+                venue_kind(place)
+                or (classify_place_profile(place).domain if place.dataStatus != "fixture" else None)
+                or place.category
+            )
+            cluster = (round(place.location.lat, 3), round(place.location.lng, 3))
+            groups[place.canonicalId] = (counts[kind], cluster_counts[cluster])
+            counts[kind] += 1
+            cluster_counts[cluster] += 1
+            address = plain(place.address).strip()
+            key = (plain(place.name).strip(), address, round(place.location.lat, 4), round(place.location.lng, 4))
+            unique.setdefault(key if address else place.canonicalId, place)
+        optional = list(unique.values())
+        optional.sort(key=lambda place: (not place.openWindows if prefer_known_hours else False, not place.activityMatches, groups[place.canonicalId], -place.score))
+    if dna is None:
+        return required + optional[:max(0, limit - len(required))]
+
+    # Reserve a market candidate for a same-venue group without awarding credit for its steps.
+    market_group = any(
+        group.scope == "same_venue" and
+        (any(activity_kind(dna.activities[i]) == "market" for i in group.activityIndices)
+         or any(term in plain(group.title + " " + group.context) for term in ("khu cho", "cho hai san", "trong cho")))
+        for group in dna.groups
+    )
+    grouped = _strict_package_group_indices(dna)
+    coverage, remaining = [], optional.copy()
+    by_score = sorted(remaining, key=lambda place: (not place.openWindows, -place.score, place.canonicalId))
+    if market_group and not any(venue_kind(place) == "market" for place in required):
+        match = next((place for place in by_score if place in remaining and venue_kind(place) == "market"), None)
+        if match is not None:
+            coverage.append(match)
+            remaining.remove(match)
+    for index, activity in enumerate(dna.activities):
+        kind = activity_kind(activity)
+        if index in grouped or kind == "transit":
+            continue
+        if any(
+            any(m.activityIndex == index and m.score >= 5 for m in place.activityMatches)
+            for place in required
+        ):
+            continue
+        match = next((
+            place for place in by_score
+            if place in remaining
+            and any(m.activityIndex == index and m.score >= 5 for m in place.activityMatches)
+            and (place.openWindows or any(m.activityIndex == index and m.score >= 8.0 for m in place.activityMatches))
+        ), None)
+        if match is None:
+            match = next((
+                place for place in by_score
+                if place in remaining and any(m.activityIndex == index and m.score >= 5 for m in place.activityMatches)
+            ), None)
+        if match is not None:
+            coverage.append(match)
+            remaining.remove(match)
+    return required + (coverage + remaining)[:max(0, limit - len(required))]
+
+
+TAG_LABELS = {
+    "sea": "biển", "cafe": "cà phê", "nature": "thiên nhiên", "quiet": "yên tĩnh",
+    "slow": "thư thả", "food": "ẩm thực", "local": "địa phương", "explore": "khám phá",
+    "aesthetic": "cảnh đẹp", "relax": "thư giãn", "stay": "lưu trú", "music": "âm nhạc",
+    "seafood": "hải sản", "market": "chợ", "shopping": "mua sắm", "beach": "bãi biển",
+    "restaurant": "quán ăn", "boat": "đi thuyền",
+}
+
+
+ACTIVITY_STOPWORDS = {
+    "thuong", "thuc", "mon", "quan", "nha", "hang", "tai", "cung", "trong", "ngoai",
+    "khu", "diem", "tham", "kham", "pha", "trai", "nghiem", "buoi", "ngay", "check",
+    "vung", "tau", "thanh", "pho", "di", "an", "uong", "mua", "choi", "ghe", "lai",
+    "cua", "tiem", "shop", "quay", "tien", "loi", "sieu", "thi", "tap", "hoa", "tuoi",
+    "va", "co", "la", "tu", "den", "cho", "voi", "ve", "ra", "vo", "do", "bi", "se",
+    "da", "so", "vi", "nhu", "ma", "hay", "khi", "sau", "nay", "kia", "day", "ben",
+}
+
+
+def _activity_specificity_bonus(place: Place, activity) -> float:
+    name_tokens = [tok for tok in re.findall(r"[a-z0-9]+", plain(activity.name)) if len(tok) >= 2 and tok not in ACTIVITY_STOPWORDS]
+    feature_tokens = [tok for tok in re.findall(r"[a-z0-9]+", plain(" ".join(activity.features))) if len(tok) >= 2 and tok not in ACTIVITY_STOPWORDS]
+    tokens = list(dict.fromkeys([*name_tokens, *feature_tokens]))
+    if not tokens:
+        return 0.0
+    haystack = plain(f"{place.name} {place.category} {place.address}")
+    matched_tokens = sum(1 for tok in tokens if re.search(rf"\b{re.escape(tok)}\b", haystack))
+    bigrams = [f"{a} {b}" for a, b in zip(name_tokens, name_tokens[1:])]
+    matched_bigrams = sum(1 for bg in bigrams if bg in haystack)
+    return min(2.0, 0.7 * matched_tokens + 0.8 * matched_bigrams)
+
+
+def _strict_package_group_indices(dna: ExperienceDNA) -> set[int]:
+    locked_indices: set[int] = set()
+    for group in dna.groups:
+        context = plain(f"{group.title} {group.context}")
+        is_boat = group.scope == "same_service" and bool(re.search(r"\b(thuyen|cano|tau|boat)\b", context))
+        is_market = group.scope == "same_venue" and (
+            any(activity_kind(dna.activities[i]) == "market" for i in group.activityIndices if i < len(dna.activities))
+            or any(term in context for term in ("khu cho", "cho hai san", "trong cho"))
+        )
+        if is_boat or is_market:
+            locked_indices.update(group.activityIndices)
+    return locked_indices
+
+
+def rank(
+    candidates: list[Place], dna: ExperienceDNA, prefs: Preferences, soft_tags: list[str], *, preliminary=False,
+) -> list[Place]:
+    """E. Explain activity similarity and apply the user's independent weights."""
+    wanted = set(dna.activityTags + dna.aestheticTags + soft_tags)
+    priorities = set(soft_tags)
+    weights = prefs.weights.model_dump()
+    if preliminary:
+        weights["price"] = weights["reviews"] = 0
+        if not weights["vibe"] and not weights["proximity"]:
+            weights["vibe"] = weights["proximity"] = 1
+    total = sum(weights.values())
+    wants_lowkey = any(k in plain(prefs.wishes) for k in ("lowkey", "it nguoi", "vang ve", "yen tinh", "hidden gem"))
+    kinds = [activity_kind(activity) for activity in dna.activities]
+    grouped = _strict_package_group_indices(dna)
+    for place in candidates:
+        place_tags = set(place.tags)
+        overlap = wanted & place_tags
+        place.activityMatches = []
+        kind = venue_kind(place)
+        place_profile = classify_place_profile(place) if place.dataStatus != "fixture" else None
+        best_tier_label = None
+        best_tier_for_index: dict[int, str] = {}
+        for index, (activity, need) in enumerate(zip(dna.activities, kinds)):
+            if place.groupOffer:
+                if index in place.groupOffer.matchedIndices:
+                    place.activityMatches.append(ActivityMatch(activityIndex=index, score=9, matchedTags=[]))
+                continue
+            if index in grouped:
+                continue
+            if need == "transit":
+                continue
+            activity_tags = set(activity.tags)
+            matched = activity_tags & place_tags
+            act_profile = classify_activity_profile(activity, dna.mood)
+            tier_score, tier_label = (
+                hierarchical_similarity(act_profile, place_profile)
+                if place_profile is not None else (0.0, "")
+            )
+            if place.dataStatus != "fixture" and not need and place_profile is not None and act_profile.domain and place_profile.domain and tier_score == 0:
+                continue
+            if need:
+                romantic_viewpoint = need == "beach" and tier_score >= 5.5 and ("sea_view" in place_profile.settings or "sunset" in place_profile.time_contexts or "romantic" in place_profile.moods)
+                if need != kind and (need, kind) not in {("restaurant", "seafood"), ("shopping", "market")} and not romantic_viewpoint:
+                    continue
+                if not romantic_viewpoint:
+                    matched.add(need)
+                    activity_tags.add(need)
+            elif kind in {"cafe", "restaurant", "seafood", "shopping", "market"} and (
+                act_profile.domain not in {None, "dining", "shopping"} or tier_score < 6.0
+            ):
+                continue
+            if matched or tier_score > 0:
+                score = (10 * len(matched) / len(activity_tags)) if matched else 0.0
+                if need == kind and need is not None:
+                    score = max(8 if need in {"seafood", "beach", "market"} else 7, score)
+                elif need:
+                    score = min(6, score)
+                if tier_score > 0:
+                    score = max(score, tier_score) if place.dataStatus == "fixture" else tier_score
+                    if tier_label:
+                        best_tier_for_index[index] = tier_label
+                if place.dataStatus != "fixture":
+                    bonus = _activity_specificity_bonus(place, activity)
+                    if tier_score > 0:
+                        score = min(10.0, score + min(1.0, bonus * 0.8))
+                    else:
+                        cap = 8.0 if bonus >= 0.7 else 4.0
+                        score = min(10.0, min(cap, score) + bonus)
+                place.activityMatches.append(ActivityMatch(
+                    activityIndex=index, score=round(score, 2),
+                    matchedTags=sorted(matched),
+                ))
+        best = max(place.activityMatches, key=lambda match: match.score, default=None)
+        if best is not None:
+            best_tier_label = best_tier_for_index.get(best.activityIndex)
+        if best is None:
+            fallback_tags = priorities if dna.activities else wanted
+            vibe = len(fallback_tags & place_tags) / max(1, len(fallback_tags))
+        else:
+            vibe = best.score / 10
+            if priorities:
+                vibe = 0.8 * vibe + 0.2 * len(priorities & place_tags) / len(priorities)
+        cost = trip_price(place.price, prefs.travelers)
+        price = cost[1] if cost else None
+        price_confidence = 1.0
+        if not prefs.budgetHard and price is None:
+            if place.groupOffer:
+                price = place.groupOffer.startingPriceVnd if place.groupOffer.priceUnit != "unknown" else None
+                if price is not None and place.groupOffer.priceUnit == "person":
+                    price *= prefs.travelers
+            elif reported := trip_price(place.reportedSpend, prefs.travelers):
+                price = reported[1]
+                price_confidence = 0.65
         # Unknowns have no positive evidence, rather than being interpreted as free or unrated=5.
-        price_score = max(0, 1 - price * prefs.travelers / prefs.budgetVnd) if price is not None else 0
-        count = place.ratingCount or 0
-        review = (place.rating / 5) * min(1, math.log1p(count) / math.log1p(500)) if place.rating is not None else 0
-        proximity = max(0, 1 - (place.distanceFromOriginMeters or 0) / (prefs.maxOneWayKm * 1000))
+        price_score = price_confidence * max(0, 1 - price / prefs.budgetVnd) if price is not None else 0
+        rating = place.groupOffer.rating if place.groupOffer else place.rating
+        count = (place.groupOffer.ratingCount if place.groupOffer else place.ratingCount) or 0
+        if rating is not None:
+            if count <= 100:
+                volume_factor = 0.85 * (math.log1p(count) / math.log1p(100))
+            else:
+                volume_factor = 0.85 + 0.15 * min(1.0, math.log1p(count - 100) / math.log1p(1900))
+            review = (rating / 5) * volume_factor
+        else:
+            review = 0
+        if rating is None and place.touristQuality is not None:
+            review = round(0.25 * (place.touristQuality / 10.0), 3)
+        distance = (
+            place.distanceFromDestinationMeters
+            if prefs.tripEnd == "destination" and place.distanceFromDestinationMeters is not None
+            else place.distanceFromOriginMeters
+        )
+        proximity = max(0, 1 - distance / (prefs.maxOneWayKm * 1000)) if distance is not None else 0
         place.scoreBreakdown = {"vibe": round(vibe, 3), "price": round(price_score, 3), "reviews": round(review, 3), "proximity": round(proximity, 3)}
-        place.score = round(sum(place.scoreBreakdown[key] * weight for key, weight in weights.items()) / total * 100, 1)
-        place.reasons = [f"Khớp trải nghiệm: {', '.join(sorted(overlap))}." if overlap else "Chưa có đủ bằng chứng khớp trải nghiệm."]
+        base_score = sum(place.scoreBreakdown[key] * weight for key, weight in weights.items()) / total * 100
+        if place.touristQuality is not None:
+            base_score = base_score + (place.touristQuality - 5.0) * 1.5
+        if place.dataStatus != "fixture" and not wants_lowkey:
+            if rating is not None and rating >= 4.2 and count >= 500:
+                base_score += 5.0
+            elif rating is not None and rating >= 4.0 and count >= 100:
+                base_score += 3.5
+            elif rating is None or count < 10:
+                base_score -= 7.0
+            if re.search(r"\b(doi dien|take away|quan nuoc)\b", plain(place.name)):
+                base_score -= 10.0
+        base_score = max(0.0, min(100.0, base_score))
+        place.score = round(base_score, 1)
+        matched = best.matchedTags if best else sorted(overlap if not dna.activities else priorities & place_tags)
+        labels = ", ".join(TAG_LABELS[tag] for tag in matched if tag in TAG_LABELS)
+        if place.groupOffer is not None:
+            place.reasons = ["Các bước được xác nhận trong cùng gói trải nghiệm."]
+        elif best is not None:
+            detail_parts = [p for p in (best_tier_label, labels if not best_tier_label else "") if p]
+            suffix = f" ({'; '.join(detail_parts)})." if detail_parts else "."
+            place.reasons = [f"Khớp hoạt động “{dna.activities[best.activityIndex].name}”{suffix}"]
+        else:
+            place.reasons = [f"Khớp trải nghiệm {labels}." if labels else "Chưa có đủ dữ liệu để so khớp trải nghiệm."]
         if price is None:
             place.reasons.append("Chưa có giá tham khảo.")
     return sorted(candidates, key=lambda p: (-p.score, p.canonicalId))

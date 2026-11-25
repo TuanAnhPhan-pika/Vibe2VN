@@ -1,122 +1,222 @@
-import asyncio
 from datetime import datetime
+
 from app.config import Settings
-from app.domain.geo_filter import filter_by_road
-from app.services.intent_parser import parse_wishes, plain
-from app.domain.matcher import rank
+from app.domain.geo_filter import GeoFilter, GeoOrigin, TripRoute, filter_by_road, require_maps
+from app.domain.matcher import budget_candidates, filter_avoided, rank, shortlist
 from app.domain.planner import schedule
+from app.domain.route_opening_check import has_provider_failure, pair_matrix
 from app.errors import PlannerError
-from app.providers.demo import DemoProvider, demo_dna
+from app.providers.demo import DemoProvider
 from app.providers.foody import FoodyProvider
-from app.providers.google_places import GooglePlacesProvider, VN
+from app.providers.geoapify_places import ATTRIBUTION, GeoapifyPlacesProvider
+from app.providers.geoapify_routes import GeoapifyRoutesProvider
+from app.providers.google_places import GooglePlacesProvider
 from app.providers.google_routes import GoogleRoutesProvider
+from app.providers.goong_places import ATTRIBUTION as GOONG_ATTRIBUTION, GoongPlacesProvider
+from app.providers.goong_routes import GoongRoutesProvider
 from app.providers.http import ProviderHTTP
-from app.schemas import Plan, Source
-from app.services.ai_vision import analyze_frames
-from app.services.video_frames import extract_frames
-
-
-def resolve_locked(names, candidates):
-    locked = set()
-    for name in names:
-        matches = [p for p in candidates if p.canonicalId == name or plain(p.name) == plain(name)]
-        if len(matches) != 1:
-            raise PlannerError("UNRESOLVED_MUST_VISIT", f"Cần xác nhận chính xác điểm bắt buộc “{name}”. Chọn ID từ danh sách địa điểm, không tự suy đoán.", details=[{"name": name, "choices": [{"id": p.canonicalId, "name": p.name, "address": p.address} for p in candidates if plain(name) in plain(p.name)]}])
-        locked.add(matches[0].canonicalId)
-    return locked
+from app.providers.place_evidence import PlaceEvidence
+from app.providers.serpapi_places import ATTRIBUTION as SERPAPI_ATTRIBUTION, PHOTO_SOURCE, SerpApiPlaces
+from app.providers.viator import ViatorProvider
+from app.schemas import ExperienceDNA, Plan, Preferences, Source, Totals
+from app.services.intent_parser import parse_wishes
+from app.services.group_offers import gather_group_offers
+from app.services.place_pool import PlaceDataPool, resolve_locked
+from app.services.place_tagger import tag_places_with_ai
+from app.services.video_understanding import understand_video
+from app.timezones import VN
 
 
 class Pipeline:
+    """Wire the request-scoped providers and orchestrate blocks A–G."""
+
     def __init__(self, settings: Settings):
         self.settings = settings
         self.http = ProviderHTTP(settings)
-        self.places = GooglePlacesProvider(self.http)
-        self.demo = DemoProvider()
-        self.routes = self.demo if settings.demo_provider else GoogleRoutesProvider(self.http)
+        demo = DemoProvider()
+        if settings.map_provider == "geoapify":
+            places = GeoapifyPlacesProvider(self.http)
+            routes = GeoapifyRoutesProvider(self.http, places)
+        elif settings.map_provider == "goong":
+            places = GoongPlacesProvider(self.http)
+            routes = GoongRoutesProvider(self.http, places)
+        else:
+            places = GooglePlacesProvider(self.http)
+            routes = GoogleRoutesProvider(self.http)
+        self.routes = demo if settings.demo_provider else routes
+        self.geo = GeoFilter(settings, places, demo, self.routes)
+        self.place_pool = PlaceDataPool(
+            settings, places, demo, FoodyProvider(settings, self.http), PlaceEvidence(self.http), SerpApiPlaces(self.http),
+        )
+        self.viator = ViatorProvider(self.http)
 
     async def close(self):
         await self.http.close()
 
-    async def discover(self, prefs, dna, must_names):
-        if self.settings.demo_provider:
-            return self.demo.origin_id, await self.demo.search(prefs), []
-        if not self.settings.google_maps_api_key:
-            raise PlannerError("GOOGLE_NOT_CONFIGURED", "Chưa cấu hình GOOGLE_MAPS_API_KEY. Có thể bật DEMO_PROVIDER=1 để dùng dữ liệu mẫu có nhãn.", 503)
-        origins = await self.places.resolve(prefs.origin + ", Việt Nam", prefs)
-        origin = origins[0]
-        # Geographic search bias is discovery only. The road guard below is authoritative.
-        queries = [f"cảnh đẹp thiên nhiên {prefs.region}", f"quán cà phê {prefs.region}", f"ẩm thực địa phương {prefs.region}"]
-        if "sea" in dna.activityTags:
-            queries[0] = f"bãi biển {prefs.region}"
-        results = await asyncio.gather(*(self.places.search(q, prefs, origin.location) for q in queries), return_exceptions=True)
-        warnings, by_id = [], {}
-        for result in results:
-            if isinstance(result, Exception):
-                warnings.append("Một truy vấn Places lỗi; đang dùng phần ứng viên còn lại.")
-            else:
-                for place in result:
-                    by_id[place.canonicalId] = place
-        # Resolve hard names only through the provider, before filtering; ambiguous names conflict.
-        for name in must_names:
-            if name.startswith("google:"):
-                place = await self.places.details(name, prefs)
-                if place:
-                    by_id[place.canonicalId] = place
-            elif not any(plain(p.name) == plain(name) for p in by_id.values()):
-                choices = await self.places.resolve(name + " " + prefs.region, prefs)
-                exact = [p for p in choices if plain(p.name) == plain(name)]
-                if len(exact) != 1:
-                    raise PlannerError("AMBIGUOUS_PLACE", f"Tên “{name}” chưa đủ rõ; hãy chọn đúng địa điểm.", details=[{"id": p.canonicalId, "name": p.name, "address": p.address} for p in choices])
-                by_id[exact[0].canonicalId] = exact[0]
-        if not by_id:
-            raise PlannerError("NO_PLACES", "Chưa lấy được địa điểm từ Google. Hãy thử lại hoặc kiểm tra quota.", 503)
-        return origin.canonicalId, list(by_id.values()), warnings
+    async def search_places(self, query, prefs):
+        origin = await self.geo.resolve_origin(prefs, qualified=False)
+        places = await self.place_pool.search(query, prefs, origin.location)
+        matrix = await self.geo.origin_matrix(origin.place_id, places, prefs)
+        return filter_by_road(places, origin.place_id, matrix, prefs, set())
 
-    async def generate(self, prefs, upload=None, dna=None, version=1, changes=None):
+    async def generate(self, prefs, upload=None, dna=None, version=1, changes=None, *, video_url=None, video_source=None):
+        require_maps(self.settings)
+        trip = await self.check_trip(prefs)
         if dna is None:
-            if self.settings.demo_provider:
-                if not prefs.useDemoVideo and upload is None:
-                    raise PlannerError("VIDEO_REQUIRED", "Gửi video hoặc chọn trải nghiệm mẫu.", 422)
-                dna = demo_dna()
-            else:
-                if upload is None:
-                    raise PlannerError("VIDEO_REQUIRED", "Cần gửi video để phân tích trải nghiệm thật.", 422)
-                dna = await analyze_frames(await extract_frames(upload, self.settings), self.http)
-        soft_tags, must_names, avoid_names = parse_wishes(prefs)
-        origin, pool, warnings = await self.discover(prefs, dna, must_names)
-        locked = resolve_locked(must_names, pool)
-        blocked = [p for p in pool if p.canonicalId in avoid_names or any(plain(n) in plain(p.name) for n in avoid_names if n)]
-        if locked & {p.canonicalId for p in blocked}:
-            raise PlannerError("CONTRADICTORY_CONSTRAINTS", "Một địa điểm vừa bắt buộc vừa nằm trong danh sách tránh. Hãy sửa điều kiện.")
-        pool = [p for p in pool if p not in blocked]
-        initial_matrix = await self.routes.matrix([origin], [p.canonicalId for p in pool], prefs.travelMode, prefs.startAt)
-        pool, geo_warnings = filter_by_road(pool, origin, initial_matrix, prefs, locked)
+            dna, video_source = await understand_video(  # A
+                upload, self.http, video_url=video_url, use_demo=prefs.useDemoVideo,
+                wishes=prefs.wishes, region=prefs.region, day_end_hour=prefs.dayEndHour,
+            )
+        plan = await self.build_plan(prefs, dna, version=version, changes=changes, trip=trip)
+        plan.videoSource = video_source
+        return plan
+
+    async def check_trip(self, prefs: Preferences) -> TripRoute:
+        trip = await self.geo.resolve_trip(prefs)
+        if trip.distance.distanceMeters > prefs.maxOneWayKm * 1000:
+            km = trip.distance.distanceMeters / 1000
+            raise PlannerError(
+                "LIMIT_BELOW_DESTINATION",
+                f"Tuyến đường {prefs.origin} → {prefs.region} dài khoảng {km:.1f} km, vượt giới hạn đã chọn.",
+                422, [{"minimumKm": km, "distanceMeters": trip.distance.distanceMeters}],
+            )
+        return trip
+
+    async def build_plan(
+        self, prefs: Preferences, dna: ExperienceDNA, *,
+        version: int = 1, changes: list[dict] | None = None, place_ids: list[str] | None = None,
+        trip: TripRoute | None = None,
+    ) -> Plan:
+        intent = parse_wishes(prefs)  # B
+        trip = trip or await self.check_trip(prefs)  # C
+        origin = GeoOrigin(trip.origin.id, trip.origin.location)
+        if place_ids is None:
+            pool, warnings = await self.place_pool.discover(
+                prefs, dna, intent, origin, destination=trip.destination.location,
+            )
+        else:
+            pool, failures = await self.place_pool.details(place_ids, prefs)
+            warnings = [f"Không lấy được chi tiết: {pid}." for pid in failures]
+        provider_partial = bool(warnings)
+
+        pool = [place for place in pool if place.canonicalId != origin.place_id]
+        package_locks = {name for name in intent.must_visit if name.startswith("viator:")}
+        locked = resolve_locked([name for name in intent.must_visit if name not in package_locks], pool)
+        pool = filter_avoided(pool, intent.avoid, locked)
+        destination_id = trip.destination.id if prefs.tripEnd == "destination" else None
+        initial_matrix = await self.geo.origin_matrix(origin.place_id, pool, prefs, destination_id=destination_id)
+        pool, geo_warnings = filter_by_road(pool, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
         warnings.extend(geo_warnings)
-        ranked = rank(pool, dna, prefs, soft_tags)
-        selected = [p for p in ranked if p.canonicalId in locked] + [p for p in ranked if p.canonicalId not in locked][:self.settings.top_n - len(locked)]
+
+        needs_details = not self.settings.demo_provider and place_ids is None
+        if needs_details:
+            if dna.confidence < 0.5:
+                warnings.append("AI có độ tin cậy thấp khi đọc các khung hình video. Hãy kiểm tra mục Experience DNA.")
+        else:
+            if place_ids is not None:
+                await self.place_pool.add_evidence(pool, prefs, locked=locked)
+                pool, more_warnings = filter_by_road(pool, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
+                warnings.extend(more_warnings)
+            pool, budget_warnings = budget_candidates(pool, prefs, locked)
+            warnings.extend(budget_warnings)
+
+        preliminary = needs_details and self.settings.map_provider in ("geoapify", "goong")
         if not self.settings.demo_provider:
-            selected, errors = await self.places.hydrate(selected, prefs)
+            await tag_places_with_ai(pool, prefs.region, self.http)
+            pool = [
+                p for p in pool
+                if p.canonicalId in locked or p.touristQuality is None or p.touristQuality >= 3.5
+            ]
+        ranked = rank(pool, dna, prefs, intent.soft_tags, preliminary=preliminary)  # E
+        selected = shortlist(
+            ranked, locked, self.settings.top_n if place_ids is None else None,
+            prefer_known_hours=preliminary and self.settings.require_opening_hours, dna=dna if preliminary else None,
+        )
+        if needs_details and selected:
+            selected, errors = await self.place_pool.details([p.canonicalId for p in selected], prefs)
             if errors:
+                provider_partial = True
                 warnings.append(f"Không lấy được chi tiết {len(errors)} địa điểm; đã loại khỏi lịch.")
             if locked - {p.canonicalId for p in selected}:
                 raise PlannerError("MUST_VISIT_DETAILS_UNAVAILABLE", "Chưa xác minh được chi tiết điểm bắt buộc. Hãy thử lại; điểm này chưa bị xóa khỏi yêu cầu.")
-            selected, more_warnings = filter_by_road(selected, origin, initial_matrix, prefs, locked)
+            selected, more_warnings = filter_by_road(selected, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
             warnings.extend(more_warnings)
-            selected = rank(selected, dna, prefs, soft_tags)
-        if not selected:
+            await self.place_pool.add_evidence(selected, prefs, locked=locked)
+            selected, closure_warnings = filter_by_road(selected, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
+            warnings.extend(closure_warnings)
+            selected, budget_warnings = budget_candidates(selected, prefs, locked)
+            warnings.extend(budget_warnings)
+            await tag_places_with_ai(selected, prefs.region, self.http)
+            selected = rank(selected, dna, prefs, intent.soft_tags)
+        if not selected and (prefs.tripEnd == "origin" or package_locks):
+            if prefs.budgetHard and any(w.startswith("Loại ") for w in warnings):
+                raise PlannerError("NO_ALLOWED_PLACES", "Không có địa điểm nào có giá xác minh nằm trong ngân sách cứng. Hãy tắt ngân sách cứng hoặc tăng ngân sách.")
             raise PlannerError("NO_ALLOWED_PLACES", "Không có địa điểm đáp ứng quãng đường đường bộ và điều kiện hoạt động.")
-        ids = [origin] + [p.canonicalId for p in selected]
-        matrix = await self.routes.matrix(ids, ids, prefs.travelMode, prefs.startAt)
-        days, totals, planning_warnings, explanations = await schedule(selected, prefs, locked, origin, self.routes, matrix)
+
+        offers = []
+        if self.settings.map_provider == "geoapify":
+            offers, packages = await gather_group_offers(self.viator, dna, prefs, selected)
+            packages = filter_avoided(packages, intent.avoid, package_locks)
+            if package_locks - {place.canonicalId for place in packages}:
+                raise PlannerError("MUST_VISIT_CONFLICT", "Gói bắt buộc chưa xác minh được cho chuyến đi này.")
+            if packages:
+                self.place_pool.places.locations.update({place.canonicalId: place.location for place in packages})
+                package_routes = await self.geo.origin_matrix(origin.place_id, packages, prefs)
+                packages, package_warnings = filter_by_road(packages, origin.place_id, package_routes, prefs, package_locks)
+                warnings += package_warnings
+                selected = rank([*selected, *packages], dna, prefs, intent.soft_tags)
+                locked |= package_locks
+        matrix = await pair_matrix(self.routes, origin.place_id, selected, prefs, destination_id)  # F
+        route_partial = has_provider_failure(initial_matrix, matrix)
+        if route_partial:
+            warnings.append("Không lấy được một phần ma trận tuyến từ nhà cung cấp.")
+        try:
+            days, totals, planning_warnings, explanations = await schedule(  # G
+                selected, prefs, locked, origin.place_id, self.routes, matrix, destination_id=destination_id
+            )
+        except PlannerError as error:
+            if error.code != "NO_FEASIBLE_PLAN" or not dna.groups:
+                raise
+            days, planning_warnings, explanations = [], [error.message], []
+            totals = Totals(travelMinutes=0, distanceKm=0, costVndRange=None, unknownPriceCount=0, costComplete=False)
         warnings += planning_warnings
+        scheduled_groups = {s.place.groupOffer.groupIndex for d in days for s in d.stops if s.place.groupOffer}
+        if len(scheduled_groups) < len(dna.groups):
+            warnings.append("Một số trải nghiệm theo nhóm chưa đủ dữ liệu để xếp cả hoạt động vào lịch.")
         if not self.settings.demo_provider:
-            warnings.append(FoodyProvider(self.settings).status()["message"])
-            warnings.append("Phân tích mong muốn đang dùng rules: điểm bắt buộc/điểm tránh nên nhập riêng hoặc tách bằng dấu chấm phẩy.")
+            if self.settings.map_provider == "geoapify":
+                warnings.append("Giờ hoạt động lấy từ dữ liệu OpenStreetMap khi có. Hãy kiểm tra lại với địa điểm trước khi đi.")
+            elif self.settings.map_provider == "goong":
+                warnings.append("Dữ liệu địa điểm và tuyến đường lấy từ Goong Maps. Hãy kiểm tra giờ mở cửa thực tế trước khi đi.")
+            else:
+                warnings.append(self.place_pool.foody.status()["message"])
+            if evidence_warnings := self.place_pool.evidence_warnings:
+                warnings.extend(evidence_warnings)
+                provider_partial = True
+            warnings.append("Hãy nhập điểm bắt buộc và điểm tránh vào ô tương ứng hoặc tách từng yêu cầu bằng dấu chấm phẩy.")
         else:
             warnings.insert(0, "MOCK: địa điểm, quãng đường, giờ và DNA đều giả lập để kiểm thử; chưa phân tích video thật.")
         now = datetime.now(VN)
-        status = "fixture" if self.settings.demo_provider else ("partial" if any("lỗi" in w or "chi tiết" in w for w in warnings) else "live")
+        if any(w.startswith("Không xác minh được chặng") for w in planning_warnings):
+            route_partial = True
+        route_status = "fixture" if self.settings.demo_provider else "partial" if route_partial else "live"
+        status = "partial" if provider_partial and route_status == "live" else route_status
         source_map = {s.provider: s for p in selected for s in p.sources}
-        source_map["routing"] = Source(provider="fixture" if self.settings.demo_provider else "google_routes", fetchedAt=now, status="fixture" if self.settings.demo_provider else "live", attribution="Tuyến đường giả lập" if self.settings.demo_provider else "Google Maps")
+        route_provider, attribution = (
+            ("fixture", "Tuyến đường giả lập") if self.settings.demo_provider else
+            ("geoapify_routes", ATTRIBUTION) if self.settings.map_provider == "geoapify" else
+            ("goong_routes", GOONG_ATTRIBUTION) if self.settings.map_provider == "goong" else
+            ("google_routes", "Google Maps")
+        )
+        source_map["routing"] = Source(provider=route_provider, fetchedAt=now, status=route_status, attribution=attribution)
+        if await self.place_pool.serpapi.photos((stop.place for day in days for stop in day.stops), prefs.region):
+            source_map[PHOTO_SOURCE] = Source(provider=PHOTO_SOURCE, fetchedAt=now, status="live",
+                                              attribution=SERPAPI_ATTRIBUTION)
         provisional = any(s.place.openingHoursQuality != "CURRENT_NEXT_7_DAYS" for d in days for s in d.stops)
-        return Plan(itineraryVersion=version, preferences=prefs, dna=dna, candidates=selected, days=days, totals=totals, warnings=list(dict.fromkeys(warnings)), explanations=explanations or ["Ưu tiên điểm bắt buộc, sau đó cân bằng độ khớp trải nghiệm, thời gian di chuyển và giờ mở cửa. Mỗi ngày có tuyến về điểm xuất phát."], changes=changes or [], sources=list(source_map.values()), dataStatus=status, generatedAt=now, feasibility="MOCK" if self.settings.demo_provider else "PROVISIONAL" if provisional else "VERIFIED")
+        feasibility = (
+            "MOCK" if self.settings.demo_provider else
+            "INFEASIBLE" if not days else
+            "PROVISIONAL" if provisional else
+            "VERIFIED"
+        )
+        return Plan(itineraryVersion=version, preferences=prefs, dna=dna, candidates=selected, days=days, totals=totals, warnings=list(dict.fromkeys(warnings)), explanations=explanations or ["Ưu tiên điểm bắt buộc, sau đó cân bằng độ khớp trải nghiệm, thời gian di chuyển và giờ mở cửa."], changes=changes or [], sources=list(source_map.values()), dataStatus=status, generatedAt=now, feasibility=feasibility, groupOffers=offers, originPoint=trip.origin, destinationPoint=trip.destination)

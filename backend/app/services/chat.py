@@ -1,8 +1,8 @@
 import re
 from datetime import datetime, timedelta
 from app.services.intent_parser import plain
-from app.providers.google_places import VN
-from app.schemas import ChatDraft, Preferences
+from app.schemas import ChatDraft, Preferences, Transport
+from app.timezones import VN
 
 QUESTIONS = {
     "origin": ("Bạn sẽ xuất phát từ đâu?", ["TP.HCM", "Hà Nội", "Đà Nẵng"]),
@@ -10,14 +10,16 @@ QUESTIONS = {
     "startAt": ("Bạn khởi hành ngày nào, lúc mấy giờ? Ví dụ: 23/11/2026 07:00.", ["Ngày mai 07:00", "Ngày mai 08:00"]),
     "days": ("Chuyến đi kéo dài bao nhiêu ngày?", ["1 ngày", "2 ngày", "3 ngày"]),
     "travelMode": ("Bạn muốn di chuyển bằng phương tiện nào?", ["Ô tô", "Xe máy", "Đi bộ"]),
-    "maxOneWayKm": ("Giới hạn quãng đường một chiều từ nơi xuất phát là bao nhiêu km?", ["100 km", "150 km", "200 km"]),
+    "transport": ("Bạn đi xe tự túc, đặt xe hay thuê xe tự lái? Giá đặt hoặc thuê xe có thể nhập trong Điều kiện chuyến đi.", ["Tự túc", "Đặt xe", "Thuê xe tự lái"]),
+    "maxOneWayKm": ("Bạn muốn giới hạn một chiều bao nhiêu km? Các lựa chọn sẽ dựa trên tuyến đến điểm đích.", []),
     "budgetVnd": ("Ngân sách dự kiến cho cả nhóm là bao nhiêu? Đây là ngân sách tham khảo, giá chưa biết sẽ được tách riêng.", ["1 triệu", "1,5 triệu", "2 triệu"]),
     "travelers": ("Có bao nhiêu người cùng đi?", ["1 người", "2 người", "4 người"]),
 }
 
 
 def next_field(draft):
-    return next((key for key in QUESTIONS if getattr(draft, key) is None), None)
+    return next((key for key in QUESTIONS if getattr(draft, key) is None
+                 and (key != "transport" or (draft.tripEnd is not None and draft.travelMode != "WALK"))), None)
 
 
 def parse_date(text):
@@ -34,42 +36,212 @@ def parse_date(text):
     return (value.replace(tzinfo=VN) if value.utcoffset() is None else value.astimezone(VN)).isoformat()
 
 
+def _extract_day_end_hour(text: str) -> int | None:
+    if any(k in text for k in ("12h dem", "0h", "00h", "nua dem")):
+        return 24
+    if m := re.search(r"(?:toi|den|choi toi|ve luc|ket thuc luc)\s*(\d{1,2})\s*(?:h|gio|:00)?\s*(sang|dem|khuya|toi)?", text):
+        hour = int(m[1])
+        period = m[2] or ""
+        if period == "sang" and 1 <= hour <= 2:
+            return 24 + hour
+        if period in ("dem", "khuya") and hour == 12:
+            return 24
+        if period in ("toi", "dem") and 1 <= hour <= 11:
+            return min(26, hour + 12)
+        if 12 <= hour <= 23:
+            return hour
+    if "dem muon" in text or "xuyen dem" in text:
+        return 25
+    return None
+
+
+def _extract_budget(text: str) -> int | None:
+    shorthand = re.search(r"(\d+)\s*(?:tr|trieu)\s*(\d+)", text)
+    if shorthand:
+        digits = shorthand[2]
+        return int((int(shorthand[1]) + int(digits) / (10 ** len(digits))) * 1_000_000)
+    match = re.search(r"(\d+(?:[.,]\d+)?)\s*(trieu|tr|million|tram\s*(?:nghin|ngan|k)|k|nghin|ngan)\b", text)
+    if not match:
+        return None
+    val = float(match[1].replace(",", "."))
+    unit = match[2]
+    if unit in ("trieu", "tr", "million"):
+        return int(val * 1_000_000)
+    if "tram" in unit:
+        return int(val * 100_000)
+    return int(val * 1_000)
+
+
+def _extract_vibe_mode(text: str) -> str | None:
+    if any(k in text for k in ("bam sat video", "theo sat video", "giong video nhat")):
+        return "strict"
+    if any(k in text for k in ("linh hoat", "thoai mai", "tu do", "kham pha them")):
+        return "flexible"
+    if "can bang" in text:
+        return "balanced"
+    return None
+
+
+def _apply_multi_fields(message: str, text: str, draft: ChatDraft) -> list[str]:
+    updated: list[str] = []
+    if m := re.search(r"(?:tu|xuat phat tu)\s+([a-zA-ZÀ-ỹ0-9.\s]{2,40}?)(?:\s+(?:di|den|toi|sang)\s+([a-zA-ZÀ-ỹ0-9.\s]{2,40}?))(?=\s+\d|\s*,|\s+bang|\s+ngay|\s+toi|\s+thich|$)", message, re.IGNORECASE):
+        draft.origin = m[1].strip(" ,.")
+        draft.region = m[2].strip(" ,.")
+        draft.maxOneWayKm = None
+        updated.extend(["origin", "region"])
+    else:
+        if m := re.search(r"(?:từ|xuất phát từ)\s+([a-zA-ZÀ-ỹ0-9.\s]{2,40}?)(?=\s+(?:đi|đến|tới|bằng|ngày|,|\d|$))", message, re.IGNORECASE):
+            draft.origin = m[1].strip(" ,.")
+            draft.maxOneWayKm = None
+            updated.append("origin")
+        if draft.region is None and (m := re.search(r"(?:^|\b)(?:đi|đến|du lịch|khám phá)\s+([a-zA-ZÀ-ỹ0-9.\s]{2,35}?)(?=\s+\d+\s*ngày|\s+từ\s|\s+bằng\s|\s*,|\s+tới|\s+thích|$)", message, re.IGNORECASE)):
+            candidate = m[1].strip(" ,.")
+            if plain(candidate) not in ("bo", "choi", "an", "dem", "xe may", "o to"):
+                draft.region = candidate
+                draft.maxOneWayKm = None
+                updated.append("region")
+    if m := re.search(r"(\d+)\s*ngay\b", text):
+        days = int(m[1])
+        if 1 <= days <= 5:
+            draft.days = days
+            updated.append("days")
+    if m := re.search(r"(\d+)\s*nguoi\b", text):
+        travelers = int(m[1])
+        if 1 <= travelers <= 20:
+            draft.travelers = travelers
+            updated.append("travelers")
+    if mode := next((v for words, v in [(("xe may", "motorbike"), "TWO_WHEELER"), (("o to", "xe hoi", "car"), "DRIVE"), (("di bo", "walk"), "WALK")] if any(w in text for w in words)), None):
+        if mode != draft.travelMode:
+            draft.maxOneWayKm = None
+        draft.travelMode = mode
+        if mode != "WALK" and draft.transport is None:
+            draft.transport = Transport(method="self")
+        updated.append("travelMode")
+    if any(w in text for w in ("thue xe tu lai", "thue tu lai")):
+        draft.transport = Transport(method="rental")
+    elif any(w in text for w in ("dat xe", "taxi")):
+        draft.transport = Transport(method="booked")
+    if budget := _extract_budget(text):
+        draft.budgetVnd = budget
+        updated.append("budgetVnd")
+    if end_h := _extract_day_end_hour(text):
+        draft.dayEndHour = end_h
+        updated.append("dayEndHour")
+    if vm := _extract_vibe_mode(text):
+        draft.vibeMode = vm
+        updated.append("vibeMode")
+    if "ngay mai" in text or re.search(r"\d{1,2}/\d{1,2}/\d{4}", message):
+        try:
+            draft.startAt = parse_date(message)
+            updated.append("startAt")
+        except ValueError:
+            pass
+    if any(k in text for k in ("thich", "muon", "uu tien", "bar", "pub", "lounge", "cho dem", "an dem", "cafe", "bien", "yen tinh", "nhac song")):
+        draft.wishes = f"{draft.wishes}; {message}".strip("; ") if draft.wishes and message not in draft.wishes else message
+        updated.append("wishes")
+    return updated
+
+
 def chat(request):
     draft = request.draft.model_copy(deep=True)
     message, text = request.message.strip(), plain(request.message)
-    mode = next((v for words, v in [(('xe may', 'motorbike'), 'TWO_WHEELER'), (('o to', 'xe hoi', 'car'), 'DRIVE'), (('di bo', 'walk'), 'WALK')] if any(w in text for w in words)), None)
+    mode = next((v for words, v in [(("xe may", "motorbike"), "TWO_WHEELER"), (("o to", "xe hoi", "car"), "DRIVE"), (("di bo", "walk"), "WALK")] if any(w in text for w in words)), None)
     if request.hasPlan:
-        if mode:
+        if mode and not any(k in text for k in ("toi ", "den ", "dem", "them ", "ngan sach", "linh hoat", "bam sat")):
             return {"reply": "Mình sẽ đổi phương tiện và kiểm tra lại toàn bộ ETA, tuyến đường, giờ mở cửa.", "draft": draft.model_dump(), "nextField": None, "suggestions": [], "readyToPlan": False, "replanAction": {"action": "set_mode", "travelMode": mode}}
         if any(word in text for word in ("cap nhat", "tinh lai", "lam moi")):
             return {"reply": "Mình sẽ truy vấn lại dữ liệu và tính phiên bản lịch trình mới.", "draft": draft.model_dump(), "nextField": None, "suggestions": [], "readyToPlan": False, "replanAction": {"action": "refresh"}}
-        return {"reply": "Bạn có thể nhắn “đổi sang xe máy”, “đổi sang ô tô” hoặc “tính lại lịch”. Để đổi ngày, ngân sách hay điểm bắt buộc, mở Điều kiện chuyến đi rồi tạo lại. Có thể khóa/xóa từng điểm ngay trong lịch.", "draft": draft.model_dump(), "nextField": None, "suggestions": ["Đổi sang xe máy", "Tính lại lịch"], "readyToPlan": False}
+        changed = False
+        notes: list[str] = []
+        if end_h := _extract_day_end_hour(text):
+            draft.dayEndHour = end_h
+            changed = True
+            notes.append(f"kéo dài lịch tới {end_h - 24:02d}:00 sáng" if end_h >= 24 else f"kết thúc lúc {end_h:02d}:00")
+        if vm := _extract_vibe_mode(text):
+            draft.vibeMode = vm
+            changed = True
+            notes.append(f"chế độ bám video: {vm}")
+        if budget := _extract_budget(text):
+            draft.budgetVnd = budget
+            changed = True
+            notes.append(f"ngân sách {budget:,} đ")
+        if mode:
+            draft.travelMode = mode
+            changed = True
+            notes.append(f"phương tiện {mode}")
+        if any(k in text for k in ("them ", "muon ", "uu tien ", "thich ", "bar", "pub", "lounge", "cho dem", "an dem", "nhac song")):
+            draft.wishes = f"{draft.wishes}; {message}".strip("; ") if draft.wishes else message
+            changed = True
+            notes.append("bổ sung mong muốn mới")
+        if changed:
+            prefs = Preferences.model_validate({**draft.model_dump(), "tripEnd": draft.tripEnd or "destination"})
+            return {
+                "reply": f"Đã cập nhật ({', '.join(notes)}) và đang tính lại lịch trình cho bạn.",
+                "draft": draft.model_dump(),
+                "nextField": None,
+                "suggestions": ["Kéo dài tới 00:00", "Thêm bar chill & ăn đêm", "Tính lại lịch"],
+                "readyToPlan": False,
+                "replanAction": {"action": "update_preferences", "preferences": prefs.model_dump(mode="json")},
+            }
+        return {"reply": "Bạn có thể nhắn tự nhiên để chỉnh lịch ngay, ví dụ: “kéo dài tới 12h đêm”, “thêm bar chill và ăn đêm”, “đổi sang xe máy”, hoặc “tính lại lịch”.", "draft": draft.model_dump(), "nextField": None, "suggestions": ["Kéo dài tới 12h đêm", "Thêm bar chill & ăn đêm", "Đổi sang xe máy"], "readyToPlan": False}
     field = request.field or next_field(draft)
     try:
-        if field in ("origin", "region"):
+        is_multi = len(message.split()) >= 5 and any(k in text for k in ("tu ", "ngay", "dem", "xe may", "o to", "trieu", "thich", "muon"))
+        if re.match(r"^(?:xuat phat|bat dau)\s+(?:tai|o)\s+(.+)$", text) and draft.region:
+            m_origin = re.match(r"^(?:xuat phat|bat dau)\s+(?:tai|o)\s+(.+)$", message.strip(), re.I)
+            if m_origin:
+                draft.origin = m_origin.group(1).strip()
+                draft.maxOneWayKm = None
+        elif is_multi and (multi_hits := _apply_multi_fields(message, text, draft)):
+            _ = multi_hits
+        elif field in ("origin", "region"):
             if len(message) < 2 or len(message) > 200:
                 raise ValueError()
+            if message != getattr(draft, field):
+                draft.maxOneWayKm = None
             setattr(draft, field, message)
         elif field == "startAt":
             draft.startAt = parse_date(message)
         elif field == "travelMode":
             if not mode:
                 raise ValueError()
+            if mode != draft.travelMode:
+                draft.maxOneWayKm = None
+                draft.transport = None
             draft.travelMode = mode
-        elif field in ("days", "travelers", "maxOneWayKm", "budgetVnd"):
-            match = re.search(r"\d+(?:[.,]\d+)*", text)
-            if not match:
-                raise ValueError()
-            number = match[0]
-            if field == "budgetVnd":
-                if any(w in text for w in ("trieu", "tr", "million")):
-                    value = float(number.replace(',', '.')) * 1000000
-                elif re.search(r"\d\s*(?:k|nghin|ngan)", text):
-                    value = float(number.replace(',', '.')) * 1000
-                else:
-                    value = float(number.replace('.', '').replace(',', ''))
+        elif field == "transport":
+            if any(word in text for word in ("thue xe tu lai", "thue tu lai")):
+                draft.transport = Transport(method="rental")
+            elif any(word in text for word in ("tu tuc", "xe rieng", "tu lai")):
+                draft.transport = Transport(method="self")
+            elif any(word in text for word in ("dat xe", "thue xe", "taxi")):
+                draft.transport = Transport(method="booked")
             else:
-                value = float(number.replace(',', '.'))
+                raise ValueError()
+        elif field in ("days", "travelers", "maxOneWayKm", "budgetVnd"):
+            if field == "budgetVnd":
+                shorthand = re.search(r"(\d+)\s*(?:tr|trieu)\s*(\d+)", text)
+                if shorthand:
+                    digits = shorthand[2]
+                    value = (int(shorthand[1]) + int(digits) / (10 ** len(digits))) * 1_000_000
+                else:
+                    match = re.search(r"\d+(?:[.,]\d+)*", text)
+                    if not match:
+                        raise ValueError()
+                    number = match[0]
+                    if re.search(r"\b(?:trieu|tr|million)\b|\d(?:trieu|tr)\b", text):
+                        value = float(number.replace(',', '.')) * 1_000_000
+                    elif re.search(r"\b(?:tram\s*(?:nghin|ngan|k))\b", text):
+                        value = float(number.replace(',', '.')) * 100_000
+                    elif re.search(r"(?:\b|\d)\s*(?:k|nghin|ngan)\b", text):
+                        value = float(number.replace(',', '.')) * 1_000
+                    else:
+                        value = float(number.replace('.', '').replace(',', ''))
+            else:
+                match = re.search(r"\d+(?:[.,]\d+)*", text)
+                if not match:
+                    raise ValueError()
+                value = float(match[0].replace(',', '.'))
             if field in ("days", "travelers") and not value.is_integer():
                 raise ValueError()
             setattr(draft, field, value if field == "maxOneWayKm" else int(value))
@@ -79,9 +251,32 @@ def chat(request):
     except (ValueError, OverflowError):
         question, suggestions = QUESTIONS.get(field, ("Hãy nhập mong muốn ngắn gọn.", []))
         return {"reply": f"Mình chưa đọc được giá trị phù hợp. {question}", "draft": request.draft.model_dump(), "nextField": field, "suggestions": suggestions, "readyToPlan": False}
+    ISLAND_REGIONS = ("phu quoc", "con dao", "ly son", "cat ba", "nam du", "phu quy")
+    island_note = ""
+    island_suggestion: list[str] = []
+    if (
+        draft.origin
+        and draft.region
+        and plain(draft.origin) != plain(draft.region)
+        and any(k in plain(draft.region) for k in ISLAND_REGIONS)
+        and draft.travelMode != "WALK"
+    ):
+        island_note = (
+            f"Lưu ý: {draft.region} là tuyến đảo, không có đường bộ trực tiếp từ {draft.origin}. "
+            f"Nếu bạn bay hoặc đi tàu tới nơi rồi mới thuê xe, hãy chọn “Xuất phát tại {draft.region}” nhé.\n\n"
+        )
+        island_suggestion = [f"Xuất phát tại {draft.region}"]
+
     field = next_field(draft)
     if field:
         question, suggestions = QUESTIONS[field]
-        return {"reply": question, "draft": draft.model_dump(), "nextField": field, "suggestions": suggestions, "readyToPlan": False}
-    Preferences.model_validate(draft.model_dump())
-    return {"reply": "Mình đã có đủ điều kiện chuyến đi. Gửi video và bấm Tạo lịch từ cuộc trò chuyện; bạn có thể thêm mong muốn hoặc chỉnh trọng số trước khi tạo.", "draft": draft.model_dump(), "nextField": None, "suggestions": ["Ưu tiên yên tĩnh, cà phê và biển", "Ưu tiên ẩm thực địa phương"], "readyToPlan": True}
+        merged_suggestions = [*island_suggestion, *[s for s in suggestions if s not in island_suggestion]]
+        return {"reply": f"{island_note}{question}", "draft": draft.model_dump(), "nextField": field, "suggestions": merged_suggestions, "readyToPlan": False}
+    Preferences.model_validate({**draft.model_dump(), "tripEnd": draft.tripEnd or "origin"})
+    return {
+        "reply": f"{island_note}Mình đã có đủ điều kiện chuyến đi. Gửi video rồi bấm Tạo lịch ngay bên dưới.",
+        "draft": draft.model_dump(),
+        "nextField": None,
+        "suggestions": [*island_suggestion, "Ưu tiên yên tĩnh, cà phê và biển", "Ưu tiên ẩm thực địa phương"],
+        "readyToPlan": True,
+    }

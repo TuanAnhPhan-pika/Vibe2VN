@@ -1,59 +1,75 @@
 # VIBE2VN
 
-Chatbot lập lịch du lịch từ video, triển khai theo tài liệu `VIBE2VN_Thiet_ke_ky_thuat_V5_So_do_khoi_AI_API (1).docx`. Theo yêu cầu bổ sung của chủ dự án, giao diện chính là **trò chuyện**, kết hợp tóm tắt điều kiện và timeline trong chat.
+Chatbot lập lịch du lịch Việt Nam từ video cảm hứng, thiết kế theo mô hình stateless **React / TypeScript + FastAPI** (không database, không Redis, không server session hay lưu lịch sử người dùng ở máy chủ).
 
-Mã nguồn đặt trực tiếp trong **`C:\Vibe2VN`**, tách `frontend/`, `backend/`, `docs/`. Không có database, Redis, đăng nhập hay kho lịch sử ở backend. Lịch và cuộc trò chuyện nằm trong bộ nhớ của tab; đóng/tải lại trang sẽ mất. Có thể tải JSON: bản demo xuất toàn bộ lịch mẫu; bản live chỉ xuất điều kiện do người dùng nhập và Place ID, không xuất ảnh/review/raw content Google để lưu lâu dài.
+## Tính năng chính
 
-## Chạy trên Windows
+- **Giao diện Split-Screen Editorial**: Bên trái là chatbot hội thoại thu thập điều kiện theo từng bước với thanh tiến độ 8 mục; bên phải là canvas khám phá 9 mẫu điểm đến, bản đồ tương tác và lịch trình từng ngày.
+- **Trích xuất Video DNA**: Hỗ trợ tải tệp video (`MP4`, `MOV`, `WebM`), dán link HTTPS trực tiếp hoặc link YouTube công khai; lấy mẫu khung hình bằng FFmpeg và phân tích hoạt động / thẩm mỹ / nhịp độ bằng Gemini hoặc Groq Vision.
+- **Bản đồ & Tuyến đường Việt Nam (Goong + SerpApi)**:
+  - Hỗ trợ `MAP_PROVIDER=goong` (Places, Place Detail, Distance Matrix, Routing, Vector Map) hoặc `geoapify` / `google`.
+  - Bổ sung đánh giá, số lượt review và ảnh từ Google Maps qua SerpApi với cơ chế **xoay vòng nhiều API key** (`SERPAPI_API_KEY` phân tách bằng dấu phẩy).
+  - Giữ riêng chế độ `TWO_WHEELER` (xe máy) và `DRIVE` (ô tô), không thay thế âm thầm.
+- **Lọc cứng & Xếp hạng cân bằng**:
+  - Lọc trước theo km đường bộ thực tế, trạng thái hoạt động và khung giờ mở cửa theo múi giờ Việt Nam (`Asia/Ho_Chi_Minh`).
+  - Thang điểm mặc định: `vibe 45 · reviews 25 · price 15 · proximity 15`; nén chênh lệch số lượng review phía trên mốc 100 đánh giá để tránh điểm ảo/quá lệch.
+  - Địa điểm bắt buộc (`mustVisit`) không khả thi sẽ trả xung đột rõ ràng để người dùng quyết định; hỗ trợ **replan toàn lịch** trả về version và diff.
+- **Chế độ mẫu (MOCK)**: Chạy thử ngay không cần API key với dữ liệu được gắn nhãn `MOCK` rõ ràng.
 
-Cần Node.js 22.18+ (đã kiểm tra với Node 24), npm, Python 3.12+ và [uv](https://docs.astral.sh/uv/). Chế độ mẫu không cần API key hay FFmpeg.
+## Cấu trúc thư mục
 
-Mở terminal backend:
+```text
+Vibe2VN/
+├── backend/          # FastAPI, domain planner/matcher/replan, providers (Goong, SerpApi, Geoapify, Vision)
+├── frontend/         # React + TypeScript + Vite + MapLibre GL
+├── docs/             # Kiến trúc, hợp đồng API, trạng thái triển khai và tài liệu thiết kế V5
+├── README.md
+└── AGENTS.md
+```
+
+## Cài đặt & Chạy trên Windows
+
+Yêu cầu: **Node.js 22+**, **npm**, **Python 3.12+**, **[uv](https://docs.astral.sh/uv/)** (hoặc `venv` trong `backend/.venv`), và **FFmpeg/FFprobe** (nếu xử lý tệp video local).
+
+### 1. Backend
 
 ```powershell
-cd C:\Vibe2VN\backend
+cd backend
 uv sync --frozen
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Chỉ sao chép `.env.example` khi chưa có `.env` để giữ cấu hình của bạn. Mặc định `DEMO_PROVIDER=1`.
+> Hoặc nếu dùng `.venv` có sẵn: `.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000`.
 
-Mở terminal frontend:
+### 2. Frontend
 
 ```powershell
-cd C:\Vibe2VN\frontend
+cd frontend
 npm ci
-npm run dev
+if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
+npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
-Mở **http://127.0.0.1:5173**. Swagger API: **http://127.0.0.1:8000/docs**. Có thể chạy `start-dev.ps1` để mở hai tiến trình ẩn; dừng bằng `stop-dev.ps1` (chỉ các tiến trình do script tạo).
+Mở **http://127.0.0.1:5173** (Swagger API tại **http://127.0.0.1:8000/docs**).
 
-## Thử chatbot
+## Bảo mật & Biến môi trường
 
-- Bấm **Thử chuyến đi mẫu** để tạo lịch TP.HCM → Vũng Tàu với dữ liệu MOCK. Tên điểm, giờ, giá và tuyến đều giả lập; không dùng làm hướng dẫn đi thật.
-- Hoặc đính kèm video rồi trả lời từng câu hỏi. Có thể sửa toàn bộ thông tin bằng nút **Điều kiện chuyến đi**.
-- Bấm **Tạo lịch từ cuộc trò chuyện**. Bot không tạo lịch trước khi có phạm vi, ngày giờ và các điều kiện đầu vào.
-- Sau khi có lịch, nhắn **đổi sang xe máy**, **đổi sang ô tô**, **tính lại lịch**. Có thể bắt buộc ghé/bỏ điểm tại timeline. Backend nhận toàn bộ lịch ở mỗi lần replan và trả phiên bản mới.
-- Xem **Nguồn & kiểm tra** để biết provenance, cảnh báo, DNA và thay đổi V1/V2. Sidebar mở lại từng phiên bản trong phiên hiện tại.
+- **Không bao giờ commit file `.env`, `.env.local` hay API key thật lên Git.** Toàn bộ file `.env` và `.env.*` (trừ `.env.example`) đã được chặn trong `.gitignore`.
+- API key của Goong, SerpApi, Gemini, Groq, OpenAI, Viator chỉ đọc ở backend (`backend/.env`).
+- `SERPAPI_API_KEY` hỗ trợ truyền nhiều key cách nhau bởi dấu phẩy (`key1,key2,...`) để backend tự động xoay vòng khi hết quota.
 
-Chat MVP dùng câu hỏi theo trường và rules xác định; chưa phải hội thoại LLM tổng quát. Điều kiện phức tạp nên nhập rõ ở phần chỉnh điều kiện. Rules nhận các mệnh đề `Nhất định ghé ...; Không đến ...` tách bằng dấu chấm phẩy; tên mơ hồ trả conflict để người dùng xác nhận.
-
-## Bật nguồn thật
-
-Trong `backend/.env`, đặt `DEMO_PROVIDER=0`, `GOOGLE_MAPS_API_KEY`, `OPENAI_API_KEY`, `VISION_MODEL`. Bật Google Places API (New), Routes API và billing/quota trên tài khoản của bạn. Cài FFmpeg/FFprobe, thêm vào PATH hoặc đặt `FFMPEG_BIN`/`FFPROBE_BIN`. Khởi động lại backend.
-
-Video thật được trích 8 frame bằng FFmpeg; OpenAI Responses Structured Outputs trả DNA, không tạo POI/giá/ETA. Google Places tìm ứng viên, Routes lọc km đường bộ **trước ranking**, sau đó chỉ hydrate chi tiết top N. Các chặng cuối được gọi Compute Routes theo giờ khởi hành từng chặng. Không đổi âm thầm TWO_WHEELER sang DRIVE. Khóa bí mật chỉ nằm ở backend.
-
-Foody có adapter nhưng chưa có connector được cấp phép, luôn báo unavailable và không crawl. Bật flag đơn thuần không kích hoạt thu thập. Khi API thật lỗi, trả lỗi/partial rõ ràng; không tự thay bằng fixture có nhãn live.
-
-## Kiểm tra
+## Kiểm thử & Build
 
 ```powershell
-cd C:\Vibe2VN\backend
+# Backend
+cd backend
 uv run pytest -q
+# hoặc: .venv\Scripts\python.exe -m pytest -q
+
+# Frontend
 cd ..\frontend
 npm run build
 ```
 
-Xem [kiến trúc và đối chiếu yêu cầu](docs/architecture.md), [hợp đồng API](docs/api.md), [tình trạng triển khai](docs/implementation-status.md) và [tài liệu API gốc](docs/api-references.md).
+Xem thêm tài liệu chi tiết tại [docs/architecture.md](docs/architecture.md), [docs/api.md](docs/api.md) và [docs/implementation-status.md](docs/implementation-status.md).

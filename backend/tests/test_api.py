@@ -30,6 +30,69 @@ def test_chat_collects_and_validates_fields():
     assert invalid['draft']['days'] is None
 
 
+def test_distance_limit_uses_the_measured_destination_route():
+    measured = client.post("/api/trips/distance", json={
+        "origin": PREFS["origin"], "region": PREFS["region"], "travelMode": "DRIVE",
+    })
+    assert measured.status_code == 200, measured.text
+    assert measured.json()["source"] == "fixture"
+    minimum_meters = measured.json()["distanceMeters"]
+    result = client.post("/api/analyze-and-plan", data={
+        "preferences": json.dumps({**PREFS, "tripEnd": "destination", "maxOneWayKm": 100}),
+    })
+    assert result.status_code == 422, result.text
+    assert result.json()["error"]["details"][0]["distanceMeters"] == minimum_meters
+
+
+def test_one_way_trip_keeps_vehicle_price_in_the_group_budget():
+    prefs = {**PREFS, "tripEnd": "destination", "transport": {"method": "booked", "fareVnd": 340000, "extraVnd": 10000}}
+    response = client.post("/api/trips/preview", json={"preferences": prefs, "placeIds": ["fixture:coffee"]})
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    day = plan["days"][0]
+    assert day["endLeg"]["toPlaceId"] == plan["destinationPoint"]["id"]
+    assert day["returnLeg"] is None and day["stops"]
+    assert plan["totals"]["transportCostVnd"] == 350000
+
+    response = client.post("/api/trips/preview", json={
+        "preferences": {**prefs, "budgetHard": True, "budgetVnd": 300000},
+        "placeIds": ["fixture:coffee"],
+    })
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "TRANSPORT_ABOVE_BUDGET"
+
+
+def test_transport_choice_in_chat_before_kilometer_limit():
+    first = client.post("/api/chat", json={
+        "message": "Ô tô", "field": "travelMode",
+        "draft": {**PREFS, "days": 1, "tripEnd": "destination"},
+    }).json()
+    assert first["nextField"] == "transport" and "Thuê xe tự lái" in first["suggestions"]
+    answer = client.post("/api/chat", json={
+        "message": "Thuê xe tự lái", "field": "transport", "draft": first["draft"],
+    }).json()
+    assert answer["draft"]["transport"]["method"] == "rental"
+    assert answer["nextField"] == "maxOneWayKm" and not answer["suggestions"]
+
+
+def test_self_managed_transport_is_outside_the_visit_budget():
+    for transport in (
+        {"method": "self"},
+        {"method": "self", "fuelLitersPer100Km": 8, "fuelVndPerLiter": 25000, "extraVnd": 500000},
+    ):
+        response = client.post("/api/trips/preview", json={
+            "preferences": {**PREFS, "tripEnd": "destination", "budgetHard": True, "budgetVnd": 170000,
+                            "transport": transport},
+            "placeIds": ["fixture:coffee"],
+        })
+        assert response.status_code == 200, response.text
+        plan = response.json()
+        assert plan["days"][0]["stops"]
+        assert plan["totals"]["transportCostVnd"] is None
+        assert plan["totals"]["costVndRange"] == [90000, 160000]
+        assert not any("tiền đi xe" in warning for warning in plan["warnings"])
+
+
 def test_invalid_preferences_timezone_and_unknown_must_visit():
     result = client.post('/api/analyze-and-plan', data={'preferences': json.dumps({**PREFS, 'startAt': '2026-11-23T07:00:00'})})
     assert result.status_code == 422
@@ -45,3 +108,78 @@ def test_required_video_and_demo_coverage():
     assert invalid.status_code == 422
     result = client.post('/api/analyze-and-plan', data={'preferences': json.dumps({**PREFS, 'region': 'Hà Nội'})})
     assert result.status_code == 422
+
+
+def test_enrich_and_preview_validate_provider_candidates():
+    payload = {"preferences": PREFS, "placeIds": ["fixture:coffee", "fixture:closed", "fixture:missing"]}
+    enriched = client.post("/api/places/enrich", json=payload).json()
+    assert enriched["dataStatus"] == "fixture"
+    assert enriched["unavailablePlaceIds"] == ["fixture:missing"]
+    assert enriched["places"][0]["openWindows"]
+
+    for path in ("/api/trips/preview", "/api/itinerary/optimize"):
+        result = client.post(path, json=payload)
+        assert result.status_code == 200, result.text
+        plan = result.json()
+        assert [place["canonicalId"] for place in plan["candidates"]] == ["fixture:coffee"]
+        assert plan["days"][0]["stops"][0]["place"]["canonicalId"] == "fixture:coffee"
+        assert any("fixture:missing" in warning for warning in plan["warnings"])
+
+    invalid = client.get("/api/places/fixture:coffee/operational", params={"visitAt": "2026-11-23T07:00:00"})
+    assert invalid.status_code == 422
+
+
+def test_replan_replace_and_update_preferences_keeps_version_and_locks():
+    payload = {"preferences": PREFS, "placeIds": ["fixture:coffee"]}
+    plan = client.post("/api/trips/preview", json=payload).json()
+    # Candidate present in the old plan but outside the initial schedule.
+    candidates = client.post("/api/places/enrich", json={**payload, "placeIds": ["fixture:food"]}).json()["places"]
+    plan["candidates"].extend(candidates)
+    replaced = client.post("/api/replan", json={
+        "plan": plan, "action": "replace", "placeId": "fixture:coffee", "replacementPlaceId": "fixture:food",
+    })
+    assert replaced.status_code == 200, replaced.text
+    plan = replaced.json()
+    assert plan["itineraryVersion"] == 2
+    assert plan["changes"][-1]["type"] == "replace"
+    assert plan["changes"][-1]["toPlaceId"] == "fixture:food"
+    new_preferences = {**plan["preferences"], "dayEndHour": 18}
+    updated = client.post("/api/replan", json={"plan": plan, "action": "update_preferences", "preferences": new_preferences})
+    assert updated.status_code == 200, updated.text
+    new_plan = updated.json()
+    assert new_plan["itineraryVersion"] == 3
+    stops = {stop["place"]["canonicalId"]: stop for day in new_plan["days"] for stop in day["stops"]}
+    assert "fixture:coffee" not in stops
+    assert stops["fixture:food"]["locked"]
+
+
+def test_url_video_flows_keep_mock_and_source_metadata():
+    url = "https://cdn.example.com/video.mp4?signature=private"
+    response = client.post("/api/video/analyze", data={"videoUrl": url})
+    assert response.status_code == 200, response.text
+    analysis = response.json()
+    assert analysis["videoSource"] == {"kind": "direct_url", "status": "fixture", "provider": None}
+    assert [a["startSeconds"] for a in analysis["dna"]["activities"]] == [0, 8, 16]
+
+    response = client.post("/api/analyze-and-plan", data={
+        "preferences": json.dumps({**PREFS, "useDemoVideo": False}), "videoUrl": url,
+    })
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["videoSource"] == analysis["videoSource"]
+    assert "signature" not in response.text
+    assert any(stop["matchedActivityIndex"] is not None for day in plan["days"] for stop in day["stops"])
+    refreshed = client.post("/api/replan", json={"plan": plan, "action": "refresh"}).json()
+    assert refreshed["videoSource"] == plan["videoSource"]
+
+
+def test_video_source_validation_and_intent_contract():
+    missing = client.post("/api/video/analyze", data={"videoUrl": "http://example.com/video.mp4"})
+    assert missing.status_code == 422
+    assert missing.json()["error"]["code"] == "VIDEO_URL_INVALID"
+    conflict = client.post("/api/video/analyze", data={"videoUrl": "https://example.com/video.mp4"},
+                           files={"video": ("video.mp4", b"data", "video/mp4")})
+    assert conflict.json()["error"]["code"] == "MULTIPLE_VIDEO_SOURCES"
+    intent = client.post("/api/intents/parse", json={**PREFS, "wishes": "Ưu tiên biển; nhất định ghé quán A; không đến quán B"})
+    assert intent.status_code == 200, intent.text
+    assert intent.json() == {"soft_tags": ["sea"], "must_visit": ["quán A"], "avoid": ["quán B"]}

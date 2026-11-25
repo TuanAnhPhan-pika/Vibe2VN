@@ -1,33 +1,62 @@
 export type Mode = 'DRIVE' | 'TWO_WHEELER' | 'WALK'
+export type TripEnd = 'origin' | 'destination'
+export type VibeMode = 'strict' | 'balanced' | 'flexible'
+export type Transport = {
+  method: 'self' | 'booked' | 'rental'; fuelLitersPer100Km?: number | null; fuelVndPerLiter?: number | null;
+  fareVnd?: number | null; fareVndPerKm?: number | null; rentalVndPerDay?: number | null; extraVnd?: number;
+}
+export type Location = { lat: number; lng: number }
+export type TripPoint = { id: string; name: string; location: Location }
+export type TripDistance = { distanceMeters: number; durationSeconds: number; source: string }
 export type Weights = { vibe: number; price: number; reviews: number; proximity: number }
 export type Draft = {
   origin: string | null; region: string | null; startAt: string | null; days: number | null;
   travelMode: Mode | null; maxOneWayKm: number | null; budgetVnd: number | null; travelers: number | null;
+  tripEnd: TripEnd; transport: Transport | null;
   wishes: string; mustVisit: string[]; avoid: string[]; budgetHard: boolean; weights: Weights;
-  useDemoVideo: boolean; dayEndHour: number;
+  useDemoVideo: boolean; dayEndHour: number; vibeMode: VibeMode;
 }
-export type Preferences = { [K in keyof Draft]: NonNullable<Draft[K]> }
+export type Preferences = { [K in keyof Draft]: K extends 'transport' ? Draft[K] : NonNullable<Draft[K]> }
 export type Source = { provider: string; fetchedAt: string; status: string; attribution: string; url: string | null }
+export type Attribution = { displayName?: string; uri?: string; photoUri?: string }
+export type VideoActivity = { name: string; startSeconds: number; endSeconds: number; features: string[]; tags: string[] }
+export type ExperienceGroup = { title: string; scope: 'same_venue' | 'same_service'; status: 'confirmed' | 'unclear'; context: string; evidence: string; activityIndices: number[]; requiredIndices: number[] }
+export type GroupOffer = { groupIndex: number; title: string; url: string; source: string; status: 'partial' | 'verified'; note: string; matchedIndices: number[]; startingPriceVnd: number | null; priceUnit?: 'person' | 'group' | 'unknown'; rating: number | null; ratingCount: number | null }
+export type VideoSource = { kind: 'upload' | 'direct_url' | 'youtube' | 'connector' | 'demo' | 'wishes'; status: 'live' | 'fixture'; provider: string | null }
+type Price = { minVnd: number | null; maxVnd: number | null; unit: string; confidence: string; source: string; fetchedAt: string | null }
 export type Place = {
-  canonicalId: string; name: string; category: string; location: { lat: number; lng: number }; address: string;
+  canonicalId: string; name: string; category: string; location: { lat: number; lng: number }; address: string; streetAddress?: string;
   tags: string[]; businessStatus: string; openNow: boolean | null; openingHoursQuality: string;
   openWindows: { start: string; end: string }[]; rating: number | null; ratingCount: number | null;
-  price: { minVnd: number | null; maxVnd: number | null; unit: string; confidence: string; source: string; fetchedAt: string | null };
-  photos: { ref: string; attributions: string[] }[]; reviewHighlights: { text: string; author: string; sourceUrl: string | null }[];
+  price: Price; priceLevel?: string | null;
+  reportedSpend?: (Price & { matchedReviewCount: number; pricedReviewCount: number }) | null;
+  menuPrice?: { minVnd: number | null; maxVnd: number | null; fetchedAt: string | null } | null;
+  photos: { ref: string; attributions: string[]; authors?: Attribution[]; mapsUrl?: string | null;
+    thumbnailUrl?: string | null; sourceUrl?: string | null; licenseLabel?: string | null; licenseUrl?: string | null }[];
+  reviewHighlights: { text: string; author: string; sourceUrl: string | null; authorUrl?: string | null; authorPhoto?: string | null }[];
   mapsUrl: string | null; sources: Source[]; dataStatus: string; score: number; reasons: string[];
   distanceFromOriginMeters: number | null;
+  scoreBreakdown: Record<string, number>;
+  hoursFetchedAt: string | null;
+  experienceFeatures?: string[];
+  touristQuality?: number | null;
+  activityMatches?: { activityIndex: number; score: number; matchedTags: string[] }[];
+  groupOffer?: GroupOffer | null;
 }
-export type RouteLeg = { mode: Mode; durationSeconds: number | null; distanceMeters: number | null; routeStatus: string; source: string; departureTime: string }
-export type Stop = { place: Place; arriveAt: string; departAt: string; visitDurationMinutes: number; locked: boolean; issues: string[]; leg: RouteLeg; openForFullVisit: boolean | null }
+export type RouteLeg = { fromPlaceId: string; toPlaceId: string; mode: Mode; durationSeconds: number | null; distanceMeters: number | null; routeStatus: string; source: string; departureTime: string; trafficAware: boolean; fetchedAt?: string | null; geometry?: Location[][] | null; encodedPolyline?: string | null }
+export type Stop = { place: Place; arriveAt: string; departAt: string; visitDurationMinutes: number; locked: boolean; issues: string[]; leg: RouteLeg; openForFullVisit: boolean | null; matchedActivityIndex?: number | null }
 export type Plan = {
-  itineraryVersion: number; preferences: Preferences; dna: { scenes: string[]; mood: string[]; activityTags: string[]; aestheticTags: string[]; unknowns: string[]; confidence: number };
-  candidates: Place[]; days: { day: number; date: string; stops: Stop[]; returnLeg: RouteLeg | null }[];
-  totals: { travelMinutes: number; distanceKm: number; costVndRange: [number, number] | null; unknownPriceCount: number; costComplete: boolean };
+  itineraryVersion: number; preferences: Preferences; dna: { scenes: string[]; mood: string[]; activityTags: string[]; aestheticTags: string[]; unknowns: string[]; confidence: number; activities?: VideoActivity[]; groups?: ExperienceGroup[] };
+  groupOffers?: GroupOffer[];
+  candidates: Place[]; days: { day: number; date: string; stops: Stop[]; returnLeg: RouteLeg | null; endLeg?: RouteLeg | null }[];
+  originPoint?: TripPoint | null; destinationPoint?: TripPoint | null;
+  totals: { travelMinutes: number; distanceKm: number; costVndRange: [number, number] | null; transportCostVnd?: number | null; reportedSpendVndRange?: [number, number] | null; reportedSpendCount?: number; unknownPriceCount: number; costComplete: boolean };
   warnings: string[]; explanations: string[]; changes: { type: string; name?: string; reason: string; from?: string; to?: string }[];
   sources: Source[]; dataStatus: 'live' | 'partial' | 'fixture'; generatedAt: string; feasibility: string;
+  videoSource?: VideoSource | null;
 }
-export type ChatField = 'origin' | 'region' | 'startAt' | 'days' | 'travelMode' | 'maxOneWayKm' | 'budgetVnd' | 'travelers' | 'wishes' | null
-export type ReplanAction = { action: 'refresh' | 'set_mode' | 'remove' | 'lock' | 'unlock'; placeId?: string; travelMode?: Mode }
+export type ChatField = 'origin' | 'region' | 'startAt' | 'days' | 'travelMode' | 'transport' | 'maxOneWayKm' | 'budgetVnd' | 'travelers' | 'wishes' | null
+export type ReplanAction = { action: 'refresh' | 'set_mode' | 'remove' | 'lock' | 'unlock' | 'replace' | 'update_preferences'; placeId?: string; travelMode?: Mode; replacementPlaceId?: string; preferences?: Preferences }
 export type ChatReply = { reply: string; draft: Draft; nextField: ChatField; suggestions: string[]; readyToPlan: boolean; replanAction?: ReplanAction }
 export type Providers = { demo: boolean; providers: { provider: string; status: string; message: string }[] }
 export type Message = { id: string; role: 'assistant' | 'user'; text: string; plan?: Plan }
