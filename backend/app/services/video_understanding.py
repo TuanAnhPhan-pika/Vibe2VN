@@ -108,15 +108,14 @@ async def understand_video(
     kind = "connector" if platform else "direct_url" if url else "upload" if upload else "demo"
     if settings.demo_provider:
         if not use_demo and upload is None and url is None:
-            if wishes.strip():
-                return _fallback_dna_from_wishes(wishes, region, day_end_hour), VideoSource(kind="wishes", status="live", provider="Yêu cầu chat")
-            raise PlannerError("VIDEO_REQUIRED", "Gửi video hoặc chọn trải nghiệm mẫu.", 422)
+            effective_wishes = wishes.strip() or f"Khám phá điểm nổi bật, ẩm thực địa phương và cà phê tại {region or 'điểm đến'}"
+            status = "live" if wishes.strip() else "fixture"
+            return _fallback_dna_from_wishes(effective_wishes, region, day_end_hour), VideoSource(kind="wishes", status=status, provider="Yêu cầu chat")
         return demo_dna(), VideoSource(kind=kind, status="fixture", provider=platform)
     if upload is None and url is None:
-        if wishes.strip():
-            dna = await analyze_wishes_to_dna(wishes, region, day_end_hour, http)
-            return dna, VideoSource(kind="wishes", status="live", provider="Yêu cầu chat")
-        raise PlannerError("VIDEO_REQUIRED", "Cần gửi tệp hoặc link video để phân tích trải nghiệm thật.", 422)
+        effective_wishes = wishes.strip() or f"Khám phá điểm nổi bật, ẩm thực địa phương và cà phê tại {region or 'điểm đến'}"
+        dna = await analyze_wishes_to_dna(effective_wishes, region, day_end_hour, http)
+        return dna, VideoSource(kind="wishes", status="live", provider="Yêu cầu chat")
     youtube_direct = settings.vision_provider == "gemini" and platform == "YouTube"
     if platform and not youtube_direct and not settings.video_connector_url:
         raise PlannerError("VIDEO_CONNECTOR_REQUIRED", f"Cần connector {platform} được cấp quyền hoặc tệp video gốc.", 422)

@@ -127,7 +127,34 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
         if match is not None:
             coverage.append(match)
             remaining.remove(match)
-    return required + (coverage + remaining)[:max(0, limit - len(required))]
+    result = required + (coverage + remaining)[:max(0, limit - len(required))]
+    if len(result) > 4:
+        max_markets = max(2, int(limit * 0.35))
+        market_count = 0
+        diversified = []
+        deferred = []
+        for place in result:
+            is_market = place.canonicalId not in locked and venue_kind(place) in {"market", "shopping"}
+            if is_market:
+                if market_count < max_markets:
+                    diversified.append(place)
+                    market_count += 1
+                else:
+                    deferred.append(place)
+            else:
+                diversified.append(place)
+        if len(diversified) < len(result):
+            extra_non_market = [p for p in remaining if p not in result and venue_kind(p) not in {"market", "shopping"}]
+            for p in extra_non_market:
+                if len(diversified) >= len(result):
+                    break
+                diversified.append(p)
+            for p in deferred:
+                if len(diversified) >= len(result):
+                    break
+                diversified.append(p)
+        return diversified
+    return result
 
 
 TAG_LABELS = {
@@ -176,6 +203,30 @@ def _strict_package_group_indices(dna: ExperienceDNA) -> set[int]:
     return locked_indices
 
 
+def estimate_visit_duration_minutes(place: Place) -> int:
+    """Estimate realistic visit duration across 6 tiers from quick check-in (25m) to half-day anchors (240m)."""
+    text = plain(f"{place.name} {place.category}")
+    tags = set(place.tags)
+    reviews = place.ratingCount or 0
+    if re.search(r"\b(vinwonders|sun world|ba na|fansipan|safari|water park|cong vien nuoc|hon |dao |cu lao)\b", text):
+        return 240
+    if re.search(r"\b(cho noi|con son|vuon quoc gia|khu du lich sinh thai|khu sinh thai|trang an|tam coc|du thuyen)\b", text):
+        return 180
+    if re.search(r"\b(bao tang|dai noi|hoang thanh|lang |nha co|dinh |pho co|thac |suoi |vinh )\b", text) or (
+        ("beach" in tags or "chua" in text) and reviews >= 500
+    ):
+        return 90 if reviews < 1000 else 120
+    if re.search(r"\b(cho dem|night market|nha hang|hai san|quan an)\b", text) or venue_kind(place) in {"restaurant", "seafood"}:
+        return 75
+    if "cafe" in tags or venue_kind(place) == "cafe":
+        return 45
+    if re.search(r"\b(cau di bo|cau tinh yeu|cau rong|quang truong|tuong dai|cot co|cong troi|cong chao|ben ninh kieu|viewpoint|check in|checkin|diem ngam canh)\b", text):
+        return 25
+    if venue_kind(place) in {"market", "shopping"}:
+        return 40
+    return 60
+
+
 def rank(
     candidates: list[Place], dna: ExperienceDNA, prefs: Preferences, soft_tags: list[str], *, preliminary=False,
 ) -> list[Place]:
@@ -192,6 +243,8 @@ def rank(
     kinds = [activity_kind(activity) for activity in dna.activities]
     grouped = _strict_package_group_indices(dna)
     for place in candidates:
+        if place.dataStatus != "fixture" and place.groupOffer is None:
+            place.visitDurationMinutes = estimate_visit_duration_minutes(place)
         place_tags = set(place.tags)
         overlap = wanted & place_tags
         place.activityMatches = []
@@ -245,6 +298,10 @@ def rank(
                     else:
                         cap = 8.0 if bonus >= 0.7 else 4.0
                         score = min(10.0, min(cap, score) + bonus)
+                is_bike_rental = bool(re.search(r"\b(cho thue xe dap|thue xe dap|bicycle rental|bike rental)\b", plain(place.name)))
+                has_landmark_act = bool(re.search(r"\b(thap|eiffel|landmark|quang truong|tuong dai|bieu tuong|check in|checkin)\b", plain(activity.name)))
+                if is_bike_rental and has_landmark_act:
+                    score = min(score, 4.5)
                 place.activityMatches.append(ActivityMatch(
                     activityIndex=index, score=round(score, 2),
                     matchedTags=sorted(matched),

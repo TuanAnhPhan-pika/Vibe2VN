@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     file_vision_provider: Literal["openai", "gemini", "groq"] | None = None
+    chat_provider: Literal["gemini", "groq", "rules"] = "gemini"
     groq_api_key: str = ""
     groq_model: str = "qwen/qwen3.8-27b"
     video_connector_url: str = ""
@@ -31,6 +32,14 @@ class Settings(BaseSettings):
     foody_authorized: bool = False
     foody_connector_url: str = ""
     foody_connector_token: str = ""
+    admin_secret: str = ""
+    accesstrade_pub_id: str = ""
+    accesstrade_traveloka_campaign_id: str = ""
+    accesstrade_trip_campaign_id: str = ""
+    accesstrade_bestprice_campaign_id: str = ""
+    accesstrade_haivan_campaign_id: str = ""
+    accesstrade_gotadi_campaign_id: str = ""
+    klook_affiliate_url: str = ""
     cors_origins: list[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

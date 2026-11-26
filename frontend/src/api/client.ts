@@ -8,9 +8,11 @@ export class ApiError extends Error {
   }
 }
 
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
-  try { response = await fetch(`/api${path}`, init) }
+  try { response = await fetch(`${API_BASE}/api${path}`, init) }
   catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new ApiError('Chưa kết nối được backend. Kiểm tra FastAPI đang chạy ở cổng 8000 rồi thử lại.')
@@ -28,7 +30,20 @@ export const api = {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ origin, region, travelMode }), signal,
   }),
-  chat: (message: string, draft: Draft, field: ChatField, hasPlan: boolean, signal: AbortSignal) => request<ChatReply>('/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, draft, field, hasPlan }), signal }),
+  chat: (
+    message: string,
+    draft: Draft,
+    field: ChatField,
+    hasPlan: boolean,
+    signal: AbortSignal,
+    history?: { role: 'user' | 'assistant'; text: string }[],
+    planSummary?: string,
+  ) => request<ChatReply>('/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message, draft, field, hasPlan, ...(history?.length ? { history } : {}), ...(planSummary ? { planSummary } : {}) }),
+    signal,
+  }),
   generate: (preferences: Preferences, video: File | null, videoUrl: string, signal: AbortSignal) => {
     const body = new FormData(); body.append('preferences', JSON.stringify(preferences))
     if (video) body.append('video', video)

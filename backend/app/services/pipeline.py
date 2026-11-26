@@ -19,6 +19,7 @@ from app.providers.place_evidence import PlaceEvidence
 from app.providers.serpapi_places import ATTRIBUTION as SERPAPI_ATTRIBUTION, PHOTO_SOURCE, SerpApiPlaces
 from app.providers.viator import ViatorProvider
 from app.schemas import ExperienceDNA, Plan, Preferences, Source, Totals
+from app.services.affiliate import build_affiliate_offers, build_timeline_milestones, search_stay_suggestions
 from app.services.intent_parser import parse_wishes
 from app.services.group_offers import gather_group_offers
 from app.services.place_pool import PlaceDataPool, resolve_locked
@@ -128,8 +129,9 @@ class Pipeline:
                 if p.canonicalId in locked or p.touristQuality is None or p.touristQuality >= 3.5
             ]
         ranked = rank(pool, dna, prefs, intent.soft_tags, preliminary=preliminary)  # E
+        shortlist_limit = min(24, max(self.settings.top_n, prefs.days * 6 + 2))
         selected = shortlist(
-            ranked, locked, self.settings.top_n if place_ids is None else None,
+            ranked, locked, shortlist_limit if place_ids is None else None,
             prefer_known_hours=preliminary and self.settings.require_opening_hours, dna=dna if preliminary else None,
         )
         if needs_details and selected:
@@ -219,4 +221,14 @@ class Pipeline:
             "PROVISIONAL" if provisional else
             "VERIFIED"
         )
-        return Plan(itineraryVersion=version, preferences=prefs, dna=dna, candidates=selected, days=days, totals=totals, warnings=list(dict.fromkeys(warnings)), explanations=explanations or ["Ưu tiên điểm bắt buộc, sau đó cân bằng độ khớp trải nghiệm, thời gian di chuyển và giờ mở cửa."], changes=changes or [], sources=list(source_map.values()), dataStatus=status, generatedAt=now, feasibility=feasibility, groupOffers=offers, originPoint=trip.origin, destinationPoint=trip.destination)
+        trip_km = (trip.distance.distanceMeters / 1000.0) if (trip and trip.distance) else None
+        affiliate_offers = build_affiliate_offers(self.settings, prefs, trip_distance_km=trip_km)
+        booking_milestones = build_timeline_milestones(self.settings, prefs, trip_distance_km=trip_km)
+        stay_suggestions = await search_stay_suggestions(
+            self.settings,
+            prefs,
+            self.place_pool.serpapi,
+            trip.destination.location if trip and trip.destination else None,
+            days=days,
+        )
+        return Plan(itineraryVersion=version, preferences=prefs, dna=dna, candidates=selected, days=days, totals=totals, warnings=list(dict.fromkeys(warnings)), explanations=explanations or ["Ưu tiên điểm bắt buộc, sau đó cân bằng độ khớp trải nghiệm, thời gian di chuyển và giờ mở cửa."], changes=changes or [], sources=list(source_map.values()), dataStatus=status, generatedAt=now, feasibility=feasibility, groupOffers=offers, affiliateOffers=affiliate_offers, bookingMilestones=booking_milestones, staySuggestions=stay_suggestions, originPoint=trip.origin, destinationPoint=trip.destination)

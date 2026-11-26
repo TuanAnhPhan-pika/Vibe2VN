@@ -1,16 +1,17 @@
-import { BedDouble, Coffee, Landmark, MapPin, Trees, Utensils, Wine } from 'lucide-react'
+import { BedDouble, Coffee, Landmark, MapPin, ShoppingBag, Trees, Utensils, Wine } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type { Place } from '../types'
 
-function categoryTile(category: string) {
-  const joined = category.toLowerCase()
-  if (/coffee|cafe|tea|bakery/.test(joined)) return { tone: 'cafe', label: 'Cà phê', Icon: Coffee }
+function categoryTile(category: string, name = '') {
+  const joined = `${category} ${name}`.toLowerCase()
+  if (/coffee|cafe|tea|bakery|cà phê/.test(joined)) return { tone: 'cafe', label: 'Cà phê', Icon: Coffee }
   if (/bar|pub|club|nightlife|lounge|cocktail/.test(joined)) return { tone: 'bar', label: 'Bar đêm', Icon: Wine }
-  if (/food|restaurant|dining|street|market|eatery/.test(joined)) return { tone: 'food', label: 'Ẩm thực', Icon: Utensils }
+  if (/market|mall|shopping|chợ|trung tâm thương mại|tttm/.test(joined)) return { tone: 'culture', label: 'Chợ & Mua sắm', Icon: ShoppingBag }
+  if (/food|restaurant|dining|street|eatery|nhà hàng|quán ăn|hải sản/.test(joined)) return { tone: 'food', label: 'Ẩm thực', Icon: Utensils }
   if (/hotel|hostel|homestay|resort|lodging|stay/.test(joined)) return { tone: 'stay', label: 'Lưu trú', Icon: BedDouble }
-  if (/nature|park|lake|waterfall|hill|mountain|beach|view/.test(joined)) return { tone: 'nature', label: 'Cảnh đẹp', Icon: Trees }
-  if (/temple|pagoda|museum|history|culture|landmark|church/.test(joined)) return { tone: 'culture', label: 'Tham quan', Icon: Landmark }
+  if (/nature|park|lake|waterfall|hill|mountain|beach|view|cồn|sông|vườn/.test(joined)) return { tone: 'nature', label: 'Cảnh đẹp', Icon: Trees }
+  if (/temple|pagoda|museum|history|culture|landmark|church|chùa|bảo tàng/.test(joined)) return { tone: 'culture', label: 'Tham quan', Icon: Landmark }
   return { tone: 'default', label: 'Điểm đến', Icon: MapPin }
 }
 
@@ -43,7 +44,7 @@ export function PlaceGallery({ place, mapsUrl, region, visitAt, compact = false 
   if (photos.length === 0) {
     const verifiedLink = available.find(photo => photo.ref.startsWith('google-maps:'))?.sourceUrl
     if (compact) {
-      const tile = categoryTile(place.category)
+      const tile = categoryTile(place.category, place.name)
       const Icon = tile.Icon
       return <a className={'stop-thumb-tile tone-' + tile.tone} href={verifiedLink || mapsUrl} target="_blank" rel="noreferrer"
         aria-label={`${place.name} · Mở trên Google Maps`}>

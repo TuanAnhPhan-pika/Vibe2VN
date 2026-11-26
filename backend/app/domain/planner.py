@@ -100,10 +100,25 @@ async def schedule(
         has_live_candidates = any(p.dataStatus != "fixture" for p in remaining.values())
         max_cafes = 2 if (day_span_hours >= 12 or prefs.dayEndHour >= 22) else 1
         max_meals = 3 if day_span_hours >= 13 else 2
-        for stop_idx in range(min(12, len(remaining))):
+        wants_market_wish = any(k in plain(prefs.wishes) for k in ("cho", "mua sam"))
+        max_markets = 2 if (prefs.days == 1 or wants_market_wish) else 1
+        days_left = max(1, prefs.days - day_index)
+        max_stops_today = (
+            min(8, len(remaining))
+            if not has_live_candidates
+            else min(7, len(remaining))
+            if prefs.days == 1
+            else max(2, min(6, math.ceil(len(remaining) / days_left)))
+        )
+        for stop_idx in range(max_stops_today):
+            day_visit_minutes = sum(s.visitDurationMinutes for s in stops)
+            has_remaining_locked = any(p.canonicalId in locked for p in remaining.values())
+            if prefs.days > 1 and has_live_candidates and not has_remaining_locked and len(stops) >= 2 and day_visit_minutes >= 330:
+                break
             paced_current = _initial_day_clock(day_start, day_end, current, stop_idx, day_index=day_index) if has_live_candidates else current
             options = []
             previous_return = matrix.get((location, end_id))
+            prev_kind = venue_kind(stops[-1].place) if stops else None
             for place in remaining.values():
                 required = place.canonicalId in locked
                 if not required and place.groupOffer and place.groupOffer.groupIndex in covered_groups:
@@ -124,6 +139,8 @@ async def schedule(
                     if (
                         (kind == "cafe" and sum(1 for stop in stops if venue_kind(stop.place) == "cafe") >= max_cafes) or
                         (kind in {"restaurant", "seafood"} and sum(1 for stop in stops if venue_kind(stop.place) in {"restaurant", "seafood"}) >= max_meals) or
+                        (kind in {"market", "shopping"} and sum(1 for stop in stops if venue_kind(stop.place) in {"market", "shopping"}) >= max_markets) or
+                        (kind in {"market", "shopping"} and prev_kind in {"market", "shopping"} and len(remaining) > 2) or
                         (has_variety and stop_idx < 4 and kind is not None and any(kind == venue_kind(stop.place) for stop in stops))
                     ):
                         continue
@@ -136,6 +153,13 @@ async def schedule(
                 if slot is None:
                     continue
                 arrival, closing = slot
+                if (
+                    not required
+                    and place.dataStatus != "fixture"
+                    and re.search(r"\b(cho dem|night market)\b", plain(place.name))
+                    and arrival.hour < 18
+                ):
+                    continue
                 cost = trip_price(place.price, prefs.travelers)
                 estimate = None if prefs.budgetHard else trip_price(place.reportedSpend, prefs.travelers)
                 budget_cost = cost or estimate
@@ -163,6 +187,14 @@ async def schedule(
                     best_match = None
                 coverage_bonus = 1.2 * coverage_weight * new_match.score if new_match and new_match.score >= 5 else 0
                 time_adj = _time_context_adjustment(place, arrival, stops)
+                matched_night = place.dataStatus != "fixture" and bool(
+                    re.search(r"\b(ve dem|ban dem|buoi toi|len den)\b", plain(" ".join(place.reasons)))
+                )
+                if matched_night and prefs.dayEndHour >= 20:
+                    if arrival.hour < 17:
+                        time_adj -= 35.0
+                    elif arrival.hour >= 18:
+                        time_adj += 15.0
                 utility = place.score + coverage_bonus + time_adj - repeat_penalty - inbound_minutes * 0.15 - detour_minutes * 0.15 - 30 * overrun / prefs.budgetVnd
                 # Try the earliest-closing required stop first, then compare optional stops by utility.
                 priority = (not required, closing if required else day_end, -utility, place.canonicalId)

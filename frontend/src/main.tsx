@@ -10,7 +10,8 @@ import TripWizard from './pages/TripWizard'
 import AdminConfig from './pages/AdminConfig'
 import './styles.css'
 
-const isAdminPort = window.location.port === '5174' || window.location.pathname.startsWith('/admin')
+const adminEnabled = import.meta.env.VITE_ENABLE_ADMIN !== 'false'
+const isAdminPort = adminEnabled && (window.location.port === '5174' || window.location.pathname.startsWith('/admin'))
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>{isAdminPort ? <AdminConfig /> : <TripWizard />}</React.StrictMode>,

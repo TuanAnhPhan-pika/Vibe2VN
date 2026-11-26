@@ -103,7 +103,8 @@ def test_invalid_preferences_timezone_and_unknown_must_visit():
 
 def test_required_video_and_demo_coverage():
     result = client.post('/api/analyze-and-plan', data={'preferences': json.dumps({**PREFS, 'useDemoVideo': False})})
-    assert result.status_code == 422
+    assert result.status_code == 200
+    assert result.json()['videoSource']['kind'] == 'wishes'
     invalid = client.post('/api/chat', json={'message': 'test', 'draft': {'startAt': 'bad-date'}})
     assert invalid.status_code == 422
     result = client.post('/api/analyze-and-plan', data={'preferences': json.dumps({**PREFS, 'region': 'Hà Nội'})})

@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -20,6 +21,7 @@ from app.schemas import (
     SearchRequest, TripDistance, TripDistanceRequest, VideoAnalysis,
 )
 from app.services.chat import chat
+from app.services.chat_llm import chat_with_llm
 from app.services.intent_parser import TripIntent, parse_wishes
 from app.services.pipeline import Pipeline
 from app.services.video_understanding import understand_video
@@ -63,6 +65,11 @@ async def no_store(request: Request, call_next):
     return response
 
 
+@app.get("/", include_in_schema=False)
+def root_health():
+    return {"status": "ok", "service": "vibe2vn"}
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "vibe2vn", "database": False}
@@ -94,8 +101,9 @@ def provider_status():
 
 
 @app.post("/api/chat")
-def chat_message(request: ChatRequest):
-    return chat(request)
+async def chat_message(request: ChatRequest, raw_request: Request):
+    client_ip = raw_request.client.host if raw_request.client else "local"
+    return await chat_with_llm(request, settings, client_ip=client_ip)
 
 
 @app.post("/api/trips/distance", response_model=TripDistance, tags=["Trips"])
@@ -282,6 +290,7 @@ class AdminConfigUpdate(BaseModel):
     goong_use_serp_enrich: bool | None = None
     vision_provider: Literal["openai", "gemini"] | None = None
     file_vision_provider: Literal["openai", "gemini", "groq"] | None = None
+    chat_provider: Literal["gemini", "groq", "rules"] | None = None
     top_n: int | None = Field(default=None, ge=4, le=20)
 
 
@@ -293,6 +302,7 @@ def _admin_config_payload() -> dict:
         "goong_use_serp_enrich": settings.goong_use_serp_enrich,
         "vision_provider": settings.vision_provider,
         "file_vision_provider": settings.file_vision_provider or settings.vision_provider,
+        "chat_provider": settings.chat_provider,
         "top_n": settings.top_n,
         "keys": {
             "goong": len(settings.goong_api_keys),
@@ -327,14 +337,28 @@ def _persist_env_updates(updates: dict[str, str]) -> None:
     env_path.write_text("\n".join(output) + "\n", encoding="utf-8")
 
 
+def _require_admin(raw_request: Request) -> None:
+    secret = settings.admin_secret.strip()
+    if secret:
+        token = raw_request.headers.get("x-admin-token", "").strip()
+        if not token or not hmac.compare_digest(token, secret):
+            raise PlannerError("ADMIN_UNAUTHORIZED", "Cần mật khẩu Admin hợp lệ để truy cập cấu hình.", 401)
+        return
+    host = raw_request.client.host if raw_request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise PlannerError("ADMIN_DISABLED", "ADMIN_SECRET chưa được cấu hình trên máy chủ.", 403)
+
+
 @app.get("/api/admin/config", tags=["Admin"])
-def get_admin_config():
+def get_admin_config(raw_request: Request):
+    _require_admin(raw_request)
     return _admin_config_payload()
 
 
 @app.post("/api/admin/config", tags=["Admin"])
-def update_admin_config(patch: AdminConfigUpdate):
+def update_admin_config(patch: AdminConfigUpdate, raw_request: Request):
     global settings
+    _require_admin(raw_request)
     env_updates: dict[str, str] = {}
     field_updates: dict[str, object] = {}
     mapping = {
@@ -344,6 +368,7 @@ def update_admin_config(patch: AdminConfigUpdate):
         "goong_use_serp_enrich": ("GOONG_USE_SERP_ENRICH", lambda v: "true" if v else "false"),
         "vision_provider": ("VISION_PROVIDER", str),
         "file_vision_provider": ("FILE_VISION_PROVIDER", str),
+        "chat_provider": ("CHAT_PROVIDER", str),
         "top_n": ("TOP_N", str),
     }
     for attr, value in patch.model_dump(exclude_none=True).items():

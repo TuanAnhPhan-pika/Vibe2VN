@@ -1,0 +1,35 @@
+# Replace APP_DOMAIN (e.g. vibe2vn.duckdns.org) in environment when running with HTTPS,
+# or leave default :80 for initial IP-only testing on Oracle Cloud.
+{$APP_DOMAIN::80} {
+	encode gzip zstd
+
+	# Never expose backend admin API on the public User domain
+	handle /api/admin/* {
+		respond "Not Found" 404
+	}
+
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+
+	handle {
+		root * /srv/user
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# Optional: uncomment after pointing ADMIN_DOMAIN (e.g. admin.vibe2vn.duckdns.org) to your Oracle VPS IP
+# {$ADMIN_DOMAIN} {
+# 	encode gzip zstd
+#
+# 	handle /api/* {
+# 		reverse_proxy backend:8000
+# 	}
+#
+# 	handle {
+# 		root * /srv/admin
+# 		try_files {path} /index.html
+# 		file_server
+# 	}
+# }

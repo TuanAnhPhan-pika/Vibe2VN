@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  BedDouble,
   Bike,
+  Bus,
   Car,
   ExternalLink,
   FileText,
@@ -11,12 +13,14 @@ import {
   Maximize2,
   Moon,
   Navigation,
+  Plane,
   Play,
   SlidersHorizontal,
   Sparkles,
   Star,
   Sun,
   Sunset,
+  Ticket,
   Trash2,
   X,
 } from 'lucide-react'
@@ -229,6 +233,32 @@ function PeriodIcon({ tone }: { tone: 'morning' | 'noon' | 'afternoon' | 'evenin
   return <Moon size={13} aria-hidden="true" />
 }
 
+function AffiliateCategoryIcon({ category }: { category: 'hotel' | 'bus' | 'car_rental' | 'flight' | 'ticket' }) {
+  if (category === 'hotel') return <BedDouble size={16} />
+  if (category === 'bus') return <Bus size={16} />
+  if (category === 'car_rental') return <Car size={16} />
+  if (category === 'flight') return <Plane size={16} />
+  return <Ticket size={16} />
+}
+
+function tierToneClass(tier: string): string {
+  if (tier === 'Tiết kiệm') return 'tier-tiet-kiem'
+  if (tier === 'Cân bằng') return 'tier-can-bang'
+  if (tier === 'Thoải mái') return 'tier-thoai-mai'
+  return 'tier-xa-hoa'
+}
+
+function formatPlaceTitle(value: string): string {
+  return value
+    .trim()
+    .split(/\s+/)
+    .map(word => {
+      if (!word || /^[A-Z0-9.]{2,}$/.test(word)) return word
+      return word.charAt(0).toUpperCase() + word.slice(1)
+    })
+    .join(' ')
+}
+
 const GENERIC_REASON = 'Chưa có đủ dữ liệu để so khớp trải nghiệm.'
 
 function suggestedActivityText(
@@ -241,7 +271,8 @@ function suggestedActivityText(
   }
   const reason = stop.place.reasons[0]?.trim()
   if (reason && reason !== GENERIC_REASON) {
-    return `Gợi ý hoạt động: ${reason}`
+    const cleaned = reason.replace(/\s*\([^)]*[._][^)]*\)/g, '').trim()
+    return `Gợi ý hoạt động: ${cleaned}`
   }
   const combined = `${stop.place.category} ${(stop.place.experienceFeatures ?? []).join(' ')}`.toLowerCase()
   if (/coffee|cafe|tea|bakery/.test(combined)) {
@@ -305,7 +336,7 @@ export function Results({
     setRevealedCount(Infinity)
   }
 
-  const startIntro = (dayNumber: number) => {
+  const startIntro = (dayNumber: number | null) => {
     introCancelRef.current?.()
     introCancelRef.current = null
     setView('itinerary')
@@ -338,7 +369,7 @@ export function Results({
     if (!historical && plan.days.some(d => d.stops.length > 0) && lastAnimatedPlan.current !== key) {
       lastAnimatedPlan.current = key
       if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        startIntro(plan.days[0]?.day ?? 1)
+        startIntro(plan.days.length > 1 ? null : (plan.days[0]?.day ?? 1))
       }
     }
     return () => { introCancelRef.current?.() }
@@ -367,16 +398,23 @@ export function Results({
   const alternatives = plan.candidates.filter(place => place.openWindows.length > 0 &&
     !allStops.some(stop => stop.place.canonicalId === place.canonicalId))
   const visibleDays = dayFilter == null ? plan.days : plan.days.filter(d => d.day === dayFilter)
-  const activeMapDay = dayFilter ?? plan.days[0]?.day
-  const activeDayStopsCount = plan.days.find(d => d.day === activeMapDay)?.stops.length ?? 0
-  const endLabel = plan.preferences.tripEnd === 'destination' ? plan.preferences.region : plan.preferences.origin
+  const activeMapDay = dayFilter
+  const activeDayStopsCount = dayFilter == null ? allStops.length : (plan.days.find(d => d.day === dayFilter)?.stops.length ?? 0)
+  const originLabel = formatPlaceTitle(plan.preferences.origin)
+  const regionLabel = formatPlaceTitle(plan.preferences.region)
+  const endLabel = plan.preferences.tripEnd === 'destination' ? regionLabel : originLabel
+  const hasRealVideo =
+    plan.videoSource?.kind === 'upload' ||
+    plan.videoSource?.kind === 'direct_url' ||
+    plan.videoSource?.kind === 'youtube' ||
+    plan.videoSource?.kind === 'connector'
 
   const handleStopReached = async (stopNumber: number) => {
     setMapOverlayVisible(false)
     if (!(await waitAbortable(320))) return
     setRevealedCount(stopNumber)
     window.requestAnimationFrame(() => {
-      document.getElementById(`stop-card-${activeMapDay}-${stopNumber}`)?.scrollIntoView({
+      document.getElementById(`stop-card-seq-${stopNumber}`)?.scrollIntoView({
         behavior: 'smooth',
         block: 'center',
       })
@@ -393,10 +431,10 @@ export function Results({
   return <section className="result layla-result" aria-label={`Lịch trình phiên bản ${plan.itineraryVersion}`}>
     <header className="layla-route-bar">
       <div className="layla-route-stepper">
-        <span className="layla-route-endpoint"><MapPin size={14} />{plan.preferences.origin}</span>
+        <span className="layla-route-endpoint"><MapPin size={14} />{originLabel}</span>
         <span className="layla-route-connector"><ModeIcon mode={plan.preferences.travelMode} /></span>
         <div className="layla-route-destination">
-          <strong>{plan.preferences.region}</strong>
+          <strong>{regionLabel}</strong>
           <span>{date(plan.preferences.startAt)} · {plan.preferences.days} ngày · {plan.preferences.travelers} người</span>
         </div>
         <span className="layla-route-connector"><ModeIcon mode={plan.preferences.travelMode} /></span>
@@ -471,7 +509,7 @@ export function Results({
           <TripMap compact plan={plan} selectedDay={activeMapDay} focusedLabel={focusedLabel} />
           <div className="layla-map-banner-actions">
             <button type="button" className="layla-replay-map-btn" title="Phát lại hành trình" aria-label="Phát lại hành trình"
-              onClick={() => startIntro(activeMapDay ?? 1)}>
+              onClick={() => startIntro(dayFilter)}>
               <Play size={13} />
             </button>
             <button type="button" className="layla-expand-map-btn" onClick={() => {
@@ -491,6 +529,8 @@ export function Results({
         <div className="layla-timeline">
           {visibleDays.map(day => {
             const dayIndex = plan.days.findIndex(d => d.day === day.day)
+            const dayOffset = visibleDays.slice(0, visibleDays.findIndex(d => d.day === day.day)).reduce((sum, d) => sum + d.stops.length, 0)
+            if (introActive && dayOffset >= revealedCount) return null
             const dayTravelMins = day.stops.reduce((acc, s) => acc + Math.ceil((s.leg.durationSeconds ?? 0) / 60), 0)
               + Math.ceil(((day.endLeg ?? day.returnLeg)?.durationSeconds ?? 0) / 60)
             const dayDistKm = (day.stops.reduce((acc, s) => acc + (s.leg.distanceMeters ?? 0), 0)
@@ -501,6 +541,11 @@ export function Results({
               : (day.stops.at(-1) ? clock(day.stops.at(-1)!.departAt) : '')
             const startPointLoc = dayIndex === 0 ? plan.originPoint?.location : (plan.preferences.tripEnd === 'destination' ? plan.destinationPoint?.location : plan.originPoint?.location)
             const endPointLoc = day.endLeg ? plan.destinationPoint?.location : plan.originPoint?.location
+            const milestones = dayIndex === 0 && !introActive ? (plan.bookingMilestones ?? []) : []
+            const dayStays = (plan.staySuggestions ?? []).filter(s => s.nightDay == null || s.nightDay === day.day)
+            const showStayAfterDay = !introActive && dayStays.length > 0 && (
+              dayIndex < plan.days.length - 1 || plan.preferences.tripEnd === 'destination'
+            )
             let lastPeriod = ''
             return <section key={day.day} className="layla-day-section" aria-label={`Ngày ${day.day}`}>
               <div className="layla-day-header">
@@ -513,9 +558,37 @@ export function Results({
                 </div>
               </div>
 
+              {milestones.map((ms, mIdx) => (
+                <div key={`${ms.stage}-${mIdx}`} className="layla-milestone-card">
+                  <div className="layla-milestone-main">
+                    <span className={`layla-booking-icon tone-${ms.category}`}>
+                      <AffiliateCategoryIcon category={ms.category} />
+                    </span>
+                    <div className="layla-milestone-copy">
+                      <strong>{ms.title}</strong>
+                      <span>{ms.subtitle}</span>
+                    </div>
+                  </div>
+                  <div className="layla-milestone-actions">
+                    {ms.links.map((link, lIdx) => (
+                      <a
+                        key={`${link.partner}-${lIdx}`}
+                        className={lIdx === 0 ? 'layla-book-btn primary' : 'layla-book-btn'}
+                        href={link.url}
+                        target="_blank"
+                        rel="noopener noreferrer sponsored"
+                      >
+                        {link.label} · {link.partner} <ExternalLink size={12} />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              ))}
+
               {day.stops.map((stop, index) => {
-                if (introActive && index >= revealedCount) return null
-                const isNewlyRevealed = introActive && index === revealedCount - 1
+                const seqIndex = dayOffset + index
+                if (introActive && seqIndex >= revealedCount) return null
+                const isNewlyRevealed = introActive && seqIndex === revealedCount - 1
                 const prevLoc = index === 0 ? startPointLoc : day.stops[index - 1].place.location
                 const legLabel = index === 0
                   ? (dayIndex === 0 ? `Xuất phát từ ${plan.preferences.origin}` : 'Di chuyển tới điểm đầu')
@@ -526,17 +599,23 @@ export function Results({
                 lastPeriod = period.key
                 const activityLine = suggestedActivityText(stop, activities, period.key)
                 const priceLabel = stopPrice(stop.place)
+                const matchedAct = stop.matchedActivityIndex != null ? activities[stop.matchedActivityIndex] : undefined
+                const isNightMatched = Boolean(
+                  matchedAct && (
+                    matchedAct.features.some(f => f.includes('time_context:night')) ||
+                    /\b(về đêm|ban đêm|buổi tối|lên đèn|night)\b/i.test(matchedAct.name)
+                  )
+                )
 
-                return <div key={stop.place.canonicalId} id={`stop-card-${day.day}-${index + 1}`}
+                return <div key={stop.place.canonicalId} id={`stop-card-seq-${seqIndex + 1}`}
                   className={`stop-block${isNewlyRevealed ? ' stop-reveal-enter' : ''}`}>
                   {showPeriod && <div className={`period-pill ${period.tone}`}><PeriodIcon tone={period.tone} /><span>{period.label}</span></div>}
                   <TravelLegConnector leg={stop.leg} arriveAt={stop.arriveAt} label={legLabel} fromLoc={prevLoc} toLoc={stop.place.location} />
                   <div className="layla-stop-row">
                     <div className="layla-stop-rail">
                       <button type="button" className="pin-button" title="Xem trên bản đồ" onClick={() => {
-                        setDayFilter(day.day)
-                        setFocusedLabel(String(index + 1))
-                      }}>{index + 1}</button>
+                        setFocusedLabel(String(seqIndex + 1))
+                      }}>{seqIndex + 1}</button>
                       <div className="stop-time"><strong>{clock(stop.arriveAt)}</strong><span>{clock(stop.departAt)}</span></div>
                     </div>
 
@@ -554,8 +633,13 @@ export function Results({
                         </div>
                         <p className="stop-address"><MapPin size={13} />{placeAddress(stop.place) || plan.preferences.region}</p>
                         <p className="stop-activity-hint">{activityLine}</p>
-                        {(plan.videoSource != null && stop.matchedActivityIndex != null || chips.length > 0) && <div className="stop-badges">
-                          {plan.videoSource != null && stop.matchedActivityIndex != null && <span className="stop-badge matched"><Sparkles size={11} /> Khớp video</span>}
+                        {(stop.matchedActivityIndex != null || isNightMatched || chips.length > 0) && <div className="stop-badges">
+                          {stop.matchedActivityIndex != null && (
+                            <span className="stop-badge matched">
+                              <Sparkles size={11} /> {hasRealVideo ? 'Khớp video' : 'Khớp yêu cầu'}
+                            </span>
+                          )}
+                          {isNightMatched && <span className="experience-chip">Về đêm</span>}
                           {chips.map(chip => <span className="experience-chip" key={chip}>{chip}</span>)}
                         </div>}
                         {stop.place.groupOffer ? <>
@@ -595,9 +679,93 @@ export function Results({
                 fromLoc={day.stops.at(-1)?.place.location}
                 toLoc={endPointLoc}
               />}
+
+              {showStayAfterDay && <div className="layla-stay-section" aria-label="Gợi ý lưu trú">
+                <div className="layla-stay-head">
+                  <span className="layla-booking-icon tone-hotel"><BedDouble size={16} /></span>
+                  <div>
+                    <strong>{dayIndex === 0 ? `Nghỉ ngơi & Nhận phòng tại ${regionLabel}` : `Nghỉ ngơi tại ${regionLabel}`} · Đêm {day.day}</strong>
+                    <span>Tự động lọc theo ngân sách và phản hồi đánh giá từ khách du lịch</span>
+                  </div>
+                </div>
+                <div className="layla-stay-list">
+                  {dayStays.map((stay, sIdx) => (
+                    <article key={`${stay.name}-${sIdx}`} className="layla-stay-card">
+                      <div className="layla-stay-thumb">
+                        {stay.thumbnailUrl ? (
+                          <img src={stay.thumbnailUrl} alt={stay.name} loading="lazy" referrerPolicy="no-referrer" />
+                        ) : (
+                          <div className="stop-thumb-tile tone-stay"><BedDouble size={22} strokeWidth={1.5} /><span>Lưu trú</span></div>
+                        )}
+                      </div>
+                      <div className="layla-stay-body">
+                        <div className="layla-stay-title-row">
+                          <h4>{stay.name}</h4>
+                          <span className={`luxury-tier-pill ${tierToneClass(stay.luxuryTier)}`}>
+                            Mức độ sang trọng: {stay.luxuryTier}
+                          </span>
+                          {stay.dataStatus === 'fixture' && <span className="status neutral">MOCK</span>}
+                        </div>
+                        <p className="stop-address"><MapPin size={13} />{stay.address || plan.preferences.region}</p>
+                        <div className="layla-stay-meta">
+                          {stay.rating != null && <span className="stop-rating"><Star size={12} /> {stay.rating}/5{stay.ratingCount != null ? ` (${stay.ratingCount})` : ''}</span>}
+                          {(stay.otaSignals?.length ?? 0) > 0 && <span className="experience-chip">Có mặt trên {stay.otaSignals!.join(', ')}</span>}
+                          {stay.mapsUrl && <a href={stay.mapsUrl} target="_blank" rel="noreferrer" className="layla-stay-map-link">Google Maps <ExternalLink size={12} /></a>}
+                        </div>
+                      </div>
+                      <div className="layla-stay-actions">
+                        {stay.links.map((link, lIdx) => (
+                          <a
+                            key={`${link.partner}-${lIdx}`}
+                            className={lIdx === 0 ? 'layla-book-btn primary' : 'layla-book-btn'}
+                            href={link.url}
+                            target="_blank"
+                            rel="noopener noreferrer sponsored"
+                          >
+                            {link.label} · {link.partner} <ExternalLink size={12} />
+                          </a>
+                        ))}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </div>}
             </section>
           })}
         </div>
+
+        {!introActive && (plan.affiliateOffers?.length ?? 0) > 0 && <section className="layla-booking-shelf" aria-label="Vé tham quan và Combo">
+          <div className="layla-booking-head">
+            <div>
+              <h3>Vé tham quan &amp; Combo gợi ý</h3>
+              <p>Vé vào cổng, cáp treo &amp; combo du lịch phù hợp với hành trình {plan.preferences.region}.</p>
+            </div>
+            <span className="layla-booking-disclosure">Liên kết đối tác</span>
+          </div>
+          <div className="layla-booking-grid">
+            {plan.affiliateOffers!.map((offer, idx) => (
+              <a
+                key={`${offer.category}-${offer.partner}-${idx}`}
+                className="layla-booking-card"
+                href={offer.url}
+                target="_blank"
+                rel="noopener noreferrer sponsored"
+              >
+                <span className={`layla-booking-icon tone-${offer.category}`}>
+                  <AffiliateCategoryIcon category={offer.category} />
+                </span>
+                <div className="layla-booking-copy">
+                  <div className="layla-booking-title">
+                    <strong>{offer.title}</strong>
+                    <span className="layla-booking-partner">{offer.partner}</span>
+                  </div>
+                  <span>{offer.subtitle}</span>
+                </div>
+                <ExternalLink size={14} className="layla-booking-arrow" />
+              </a>
+            ))}
+          </div>
+        </section>}
       </div>
     </div>}
 
@@ -629,6 +797,8 @@ export function Results({
     {fullMap && <div className={`layla-fullmap-overlay${!mapOverlayVisible ? ' is-hidden' : ''}`} role="dialog" aria-modal={mapOverlayVisible} aria-label="Bản đồ lớn">
       <div className="layla-fullmap-bar">
         <div className="day-filter-pills" role="group" aria-label="Ngày trên bản đồ">
+          {plan.days.length > 1 && <button type="button" aria-pressed={activeMapDay === null}
+            onClick={() => { setIntroActive(false); setPlayIntro(false); setRevealedCount(Infinity); setDayFilter(null) }}>Tất cả</button>}
           {plan.days.map(d => <button key={d.day} type="button" aria-pressed={activeMapDay === d.day}
             onClick={() => { setIntroActive(false); setPlayIntro(false); setRevealedCount(Infinity); setDayFilter(d.day) }}>Ngày {d.day}</button>)}
         </div>

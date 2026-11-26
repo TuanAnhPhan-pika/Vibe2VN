@@ -400,12 +400,19 @@ def classify_activity_profile(activity, dna_mood=()) -> ExperienceProfile:
         "shopping": ["souvenir_shopping"],
         "beach": ["swimming"],
     }.get(kind, [])
-    extra_facets = {"food_style": ["seafood"]} if kind == "seafood" else None
+    if re.search(r"\btháp\b", raw_act) or re.search(
+        r"\b(toa thap|ngon thap|thap co|thap cham|thap buu dien|thap truyen hinh|thap eiffel|eiffel|landmark|quang truong|tuong dai|bieu tuong|check in|checkin)\b",
+        act_text,
+    ):
+        extra_sub = ["architecture_exploration", *extra_sub]
+    extra_facets: dict[str, list[str]] = {"food_style": ["seafood"]} if kind == "seafood" else {}
+    if re.search(r"\b(ve dem|ban dem|buoi toi|len den|night|evening)\b", act_text):
+        extra_facets["time_context"] = ["night"]
     return _classify_text(
         act_text,
         structured_tokens=list(activity.features),
         extra_subtypes=extra_sub,
-        extra_facets=extra_facets,
+        extra_facets=extra_facets or None,
         mood_text=mood_text,
         raw_text=raw_act,
         raw_mood_text=raw_mood,
@@ -423,6 +430,12 @@ def classify_place_profile(place) -> ExperienceProfile:
     raw_text = " ".join(snippets).lower()
     text = plain(raw_text)
     kind = venue_kind(place)
+    name_cat_plain = plain(f"{place.name} {place.category}")
+    if kind not in {"cafe", "restaurant", "seafood"} and re.search(
+        r"\b(the gioi xe|cua hang|tiem ban|showroom|sieu thi|phu tung|mua ban|bicycle shop|bike shop|shop xe|xe dien)\b",
+        name_cat_plain,
+    ):
+        return ExperienceProfile("shopping", ("specialty_shopping",), (), {"setting": ("indoor",)})
     extra_sub = {
         "cafe": ["cafe_dessert"],
         "seafood": ["main_meal"],
@@ -439,14 +452,16 @@ def classify_place_profile(place) -> ExperienceProfile:
     ):
         extra_sub.append("historical_exploration")
     if any(k in cat_lower for k in ("artwork", "memorial", "monument")) or re.search(
-        r"\b(quang truong|nha ga|ga da lat|french quarter|khu pho phap)\b", text,
-    ):
+        r"\b(toa thap|ngon thap|thap co|thap cham|thap buu dien|thap truyen hinh|quang truong|nha ga|tuong dai|french quarter|khu pho phap)\b", text,
+    ) or re.search(r"\btháp\b", raw_text):
         extra_sub.append("architecture_exploration")
     if "museum" in cat_lower or "gallery" in cat_lower:
         extra_sub.append("museum_gallery")
     if "theme_park" in cat_lower:
         extra_sub.append("amusement")
     extra_facets: dict[str, list[str]] = {k: list(v) for k, v in cat_facets.items()}
+    if re.search(r"\b(quang truong|cau di bo|bo ho|pho di bo|cho dem)\b", text) or re.search(r"\btháp\b", raw_text):
+        extra_facets.setdefault("time_context", []).append("night")
     if kind == "beach" or "sea" in place.tags:
         extra_facets.setdefault("view", []).append("sea_view")
     if kind == "seafood" or "seafood" in place.tags:

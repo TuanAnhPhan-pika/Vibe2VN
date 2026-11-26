@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, RefreshCw, Settings2, Sliders, XCircle } from 'lucide-react'
+import { CheckCircle2, LockKeyhole, LogOut, RefreshCw, Settings2, Sliders, XCircle } from 'lucide-react'
+import { API_BASE } from '../api/client'
 import type { Providers } from '../types'
+
+const ADMIN_TOKEN_KEY = 'vibe2vn_admin_token'
 
 interface AdminConfigState {
   demo_provider: boolean
@@ -9,6 +12,7 @@ interface AdminConfigState {
   goong_use_serp_enrich: boolean
   vision_provider: 'gemini' | 'openai'
   file_vision_provider: 'groq' | 'gemini' | 'openai'
+  chat_provider: 'gemini' | 'groq' | 'rules'
   top_n: number
   keys: {
     goong: number
@@ -24,18 +28,36 @@ interface AdminConfigState {
 export default function AdminConfig() {
   const [config, setConfig] = useState<AdminConfigState | null>(null)
   const [providers, setProviders] = useState<Providers | null>(null)
+  const [token, setToken] = useState(() => sessionStorage.getItem(ADMIN_TOKEN_KEY) ?? '')
+  const [loginInput, setLoginInput] = useState('')
+  const [needsAuth, setNeedsAuth] = useState(false)
   const [saving, setSaving] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
-  async function loadAll() {
+  function authHeaders(tok = token): Record<string, string> {
+    return tok ? { 'X-Admin-Token': tok } : {}
+  }
+
+  async function loadAll(tok = token) {
     setError('')
     try {
       const [cfgRes, provRes] = await Promise.all([
-        fetch('/api/admin/config'),
-        fetch('/api/providers/status'),
+        fetch(`${API_BASE}/api/admin/config`, { headers: authHeaders(tok) }),
+        fetch(`${API_BASE}/api/providers/status`),
       ])
+      if (cfgRes.status === 401 || cfgRes.status === 403) {
+        setNeedsAuth(true)
+        setConfig(null)
+        if (tok) {
+          sessionStorage.removeItem(ADMIN_TOKEN_KEY)
+          setToken('')
+          setError('Mật khẩu Admin không đúng hoặc đã hết hạn.')
+        }
+        return
+      }
       if (!cfgRes.ok) throw new Error(`HTTP ${cfgRes.status}`)
+      setNeedsAuth(false)
       setConfig(await cfgRes.json())
       if (provRes.ok) setProviders(await provRes.json())
     } catch (err) {
@@ -45,20 +67,43 @@ export default function AdminConfig() {
 
   useEffect(() => { void loadAll() }, [])
 
+  async function submitLogin(e: React.FormEvent) {
+    e.preventDefault()
+    const nextToken = loginInput.trim()
+    if (!nextToken) return
+    sessionStorage.setItem(ADMIN_TOKEN_KEY, nextToken)
+    setToken(nextToken)
+    setLoginInput('')
+    await loadAll(nextToken)
+  }
+
+  function logout() {
+    sessionStorage.removeItem(ADMIN_TOKEN_KEY)
+    setToken('')
+    setConfig(null)
+    setNeedsAuth(true)
+    setNotice('')
+  }
+
   async function patchConfig(label: string, patch: Partial<AdminConfigState>) {
     setSaving(label)
     setError('')
     setNotice('')
     try {
-      const res = await fetch('/api/admin/config', {
+      const res = await fetch(`${API_BASE}/api/admin/config`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify(patch),
       })
       const data = await res.json()
+      if (res.status === 401 || res.status === 403) {
+        setNeedsAuth(true)
+        setConfig(null)
+        throw new Error(data?.error?.message || 'Phiên đăng nhập Admin không hợp lệ.')
+      }
       if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`)
       setConfig(data)
-      const provRes = await fetch('/api/providers/status')
+      const provRes = await fetch(`${API_BASE}/api/providers/status`)
       if (provRes.ok) setProviders(await provRes.json())
       setNotice(`Đã cập nhật ${label} và ghi vào backend/.env`)
     } catch (err) {
@@ -86,8 +131,35 @@ export default function AdminConfig() {
             <button type="button" onClick={() => void loadAll()} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontSize: 13, fontWeight: 500 }}>
               <RefreshCw size={14} /> Làm mới
             </button>
+            {token && (
+              <button type="button" onClick={logout} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 10, border: '1px solid #fecaca', background: '#fff', color: '#991b1b', cursor: 'pointer', fontSize: 13, fontWeight: 500 }}>
+                <LogOut size={14} /> Đăng xuất
+              </button>
+            )}
           </div>
         </header>
+
+        {needsAuth && (
+          <form onSubmit={e => void submitLogin(e)} style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 16, padding: 24, display: 'grid', gap: 12, maxWidth: 440 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 16 }}>
+              <LockKeyhole size={18} color="#0f766e" /> Đăng nhập Quản trị (ADMIN_SECRET)
+            </div>
+            <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>
+              Nhập mật khẩu <code>ADMIN_SECRET</code> đã cấu hình trong <code>backend/.env</code> để mở bảng điều khiển.
+            </p>
+            <input
+              type="password"
+              value={loginInput}
+              onChange={e => setLoginInput(e.target.value)}
+              placeholder="Nhập ADMIN_SECRET..."
+              autoFocus
+              style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 14 }}
+            />
+            <button type="submit" style={{ padding: '10px 16px', borderRadius: 10, border: '1px solid #0f766e', background: '#0f766e', color: '#fff', cursor: 'pointer', fontSize: 14, fontWeight: 600 }}>
+              Mở khóa Admin
+            </button>
+          </form>
+        )}
 
         {error && (
           <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: 12, padding: '12px 16px', fontSize: 14 }}>
@@ -161,6 +233,21 @@ export default function AdminConfig() {
               >
                 {(['groq', 'gemini', 'openai'] as const).map(v => (
                   <ChoiceButton key={v} active={config.file_vision_provider === v} disabled={saving !== null} label={v.toUpperCase()} onClick={() => void patchConfig('FILE_VISION_PROVIDER', { file_vision_provider: v })} />
+                ))}
+              </ToggleRow>
+
+              <ToggleRow
+                title="CHAT_PROVIDER (Mô hình chatbot hiểu ngữ cảnh)"
+                desc="Chọn LLM xử lý hội thoại du lịch (có khóa phạm vi &amp; fallback rules): Gemini, Groq, hoặc chỉ dùng Rules."
+              >
+                {(['gemini', 'groq', 'rules'] as const).map(v => (
+                  <ChoiceButton
+                    key={v}
+                    active={config.chat_provider === v}
+                    disabled={saving !== null}
+                    label={v === 'gemini' ? 'Gemini' : v === 'groq' ? 'Groq' : 'Rules (Tắt LLM)'}
+                    onClick={() => void patchConfig('CHAT_PROVIDER', { chat_provider: v })}
+                  />
                 ))}
               </ToggleRow>
 

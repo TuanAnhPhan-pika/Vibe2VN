@@ -9,12 +9,13 @@ import maplibreglWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
 maplibregl.setWorkerUrl(maplibreglWorkerUrl)
+import { API_BASE } from '../api/client'
 import { clock, km, placeAddress } from '../state'
 import type { Location, Plan, RouteLeg, Stop } from '../types'
 
 type Day = Plan['days'][number]
 type Pin = { label: string; title: string; location: Location; time: string; activities: string[]; address?: string }
-type MapDay = { pins: Pin[]; legs: RouteLeg[]; mock: boolean }
+type MapDay = { pins: Pin[]; legs: RouteLeg[]; legTargets: string[]; mock: boolean }
 type MapControls = { focus: (label: string) => void; dispose: () => void }
 const routeColor = '#0f766e'
 const tileUrl = import.meta.env.VITE_OSM_TILE_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
@@ -27,7 +28,7 @@ let goongStyleCache: maplibregl.StyleSpecification | null | undefined
 async function loadGoongStyle(): Promise<maplibregl.StyleSpecification | null> {
   if (goongStyleCache !== undefined) return goongStyleCache
   try {
-    const res = await fetch('/api/map/goong-style')
+    const res = await fetch(`${API_BASE}/api/map/goong-style`)
     if (!res.ok) {
       goongStyleCache = null
       return null
@@ -55,6 +56,8 @@ function dayModel(plan: Plan, day: Day): MapDay {
   const points = [plan.originPoint, plan.destinationPoint]
   const start = points.find(point => point?.id === legs[0]?.fromPlaceId)
   const end = points.find(point => point?.id === lastLeg?.toPlaceId)
+  const endLabel = end && end.id !== start?.id ? 'K' : 'Đ'
+  const legTargets = [...day.stops.map((_, index) => String(index + 1)), ...(lastLeg ? [endLabel] : [])]
   const endTime = lastLeg?.durationSeconds != null
     ? clock(new Date(Date.parse(lastLeg.departureTime) + lastLeg.durationSeconds * 1000).toISOString()) : ''
   if (start && legs[0]) {
@@ -67,7 +70,52 @@ function dayModel(plan: Plan, day: Day): MapDay {
   if (end && end.id !== start?.id) {
     pins.push({ label: 'K', title: end.name, location: end.location, time: 'Đến ' + endTime, activities: [] })
   }
-  return { pins, legs, mock: plan.dataStatus === 'fixture' }
+  return { pins, legs, legTargets, mock: plan.dataStatus === 'fixture' }
+}
+
+function allDaysModel(plan: Plan): MapDay {
+  const pins: Pin[] = []
+  const legs: RouteLeg[] = []
+  const legTargets: string[] = []
+  let seq = 1
+  for (const day of plan.days) {
+    for (const stop of day.stops) {
+      const label = String(seq++)
+      pins.push({
+        label,
+        title: stop.place.name,
+        location: stop.place.location,
+        address: placeAddress(stop.place) || 'Chưa có địa chỉ từ nguồn',
+        time: `Ngày ${day.day} · ${clock(stop.arriveAt)}–${clock(stop.departAt)}`,
+        activities: stopActivities(plan, stop),
+      })
+      legs.push(stop.leg)
+      legTargets.push(label)
+    }
+  }
+  const finalDay = plan.days.at(-1)
+  const lastLeg = finalDay ? (finalDay.endLeg ?? finalDay.returnLeg) : null
+  const points = [plan.originPoint, plan.destinationPoint]
+  const start = points.find(point => point?.id === legs[0]?.fromPlaceId)
+  const end = points.find(point => point?.id === lastLeg?.toPlaceId)
+  const endLabel = end && end.id !== start?.id ? 'K' : 'Đ'
+  if (lastLeg) {
+    legs.push(lastLeg)
+    legTargets.push(endLabel)
+  }
+  const endTime = lastLeg?.durationSeconds != null
+    ? clock(new Date(Date.parse(lastLeg.departureTime) + lastLeg.durationSeconds * 1000).toISOString()) : ''
+  if (start && legs[0]) {
+    pins.unshift({
+      label: 'Đ', title: start.name, location: start.location,
+      time: 'Xuất phát ' + clock(legs[0].departureTime) + (end?.id === start.id && endTime ? ' · về ' + endTime : ''),
+      activities: [],
+    })
+  }
+  if (end && end.id !== start?.id) {
+    pins.push({ label: 'K', title: end.name, location: end.location, time: 'Đến ' + endTime, activities: [] })
+  }
+  return { pins, legs, legTargets, mock: plan.dataStatus === 'fixture' }
 }
 
 function popup(pin: Pin) {
@@ -291,20 +339,25 @@ function renderGoongVectorMap(
   for (let i = 0; i < model.legs.length; i++) {
     const leg = model.legs[i]
     const rawCoords = (leg.geometry ?? []).flatMap(seg => seg.map(pt => [pt.lng, pt.lat] as [number, number]))
+    const toLabel = model.legTargets[i] ?? ''
+    const toPin = model.pins.find(p => p.label === toLabel) ?? model.pins[i + 1]
     const fromPin = model.pins[i]
-    const toPin = model.pins[i + 1]
     const coords = rawCoords.length >= 2
       ? rawCoords
       : (fromPin && toPin
         ? [[fromPin.location.lng, fromPin.location.lat] as [number, number], [toPin.location.lng, toPin.location.lat] as [number, number]]
         : [])
     if (coords.length >= 2) {
-      legPaths.push({ coords, toLabel: toPin?.label ?? '', distanceMeters: leg.distanceMeters })
+      legPaths.push({ coords, toLabel, distanceMeters: leg.distanceMeters })
     }
   }
 
-  const markers = new Map<string, { marker: maplibregl.Marker; pop: maplibregl.Popup; el: HTMLElement }>()
-  for (const pin of model.pins) {
+  const reduceMotion = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const shouldAnimate = Boolean(options?.animate && !reduceMotion && legPaths.length > 0)
+
+  const markers = new Map<string, { marker: maplibregl.Marker; pop: maplibregl.Popup; el: HTMLElement; added: boolean }>()
+  for (let i = 0; i < model.pins.length; i++) {
+    const pin = model.pins[i]
     const el = document.createElement('button')
     el.type = 'button'
     el.className = 'route-map-pin'
@@ -316,16 +369,31 @@ function renderGoongVectorMap(
     const marker = new maplibregl.Marker({ element: el })
       .setLngLat([pin.location.lng, pin.location.lat])
       .setPopup(pop)
-      .addTo(map)
-    markers.set(pin.label, { marker, pop, el })
+    const shouldShowNow = !shouldAnimate || i === 0
+    if (shouldShowNow) marker.addTo(map)
+    markers.set(pin.label, { marker, pop, el, added: shouldShowNow })
+  }
+
+  const revealPin = (label: string) => {
+    const entry = markers.get(label)
+    if (entry && !entry.added) {
+      entry.marker.addTo(map)
+      entry.added = true
+    }
+  }
+
+  const revealAllPins = () => {
+    for (const entry of markers.values()) {
+      if (!entry.added) {
+        entry.marker.addTo(map)
+        entry.added = true
+      }
+    }
   }
 
   const fit = (duration = 0) => {
     if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 15, duration })
   }
-
-  const reduceMotion = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const shouldAnimate = Boolean(options?.animate && !reduceMotion && legPaths.length > 0)
 
   let cancelled = false
   let rafId = 0
@@ -348,6 +416,7 @@ function renderGoongVectorMap(
     movingDot?.remove()
     movingDot = null
     if (skipSourceUpdate) return
+    revealAllPins()
     try {
       const src = map.getSource('vibe-route-animated') as maplibregl.GeoJSONSource | undefined
       if (src && lineCoords.length) {
@@ -392,26 +461,6 @@ function renderGoongVectorMap(
       }
       return
     }
-
-    map.addSource('vibe-route-base', {
-      type: 'geojson',
-      data: {
-        type: 'Feature',
-        properties: {},
-        geometry: { type: 'MultiLineString', coordinates: lineCoords },
-      },
-    })
-    map.addLayer({
-      id: 'vibe-route-base-line',
-      type: 'line',
-      source: 'vibe-route-base',
-      layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: {
-        'line-color': routeColor,
-        'line-width': 3.5,
-        'line-opacity': 0.16,
-      },
-    })
 
     map.addSource('vibe-route-animated', {
       type: 'geojson',
@@ -508,6 +557,7 @@ function renderGoongVectorMap(
         completed.push(leg.coords)
         currentZoom = 14.8
 
+        if (leg.toLabel) revealPin(leg.toLabel)
         const targetPin = leg.toLabel ? markers.get(leg.toLabel) : undefined
         const stopNum = /^\d+$/.test(leg.toLabel) ? Number(leg.toLabel) : null
         if (targetPin) {
@@ -527,6 +577,7 @@ function renderGoongVectorMap(
       }
 
       if (cancelled) return
+      revealAllPins()
       movingDot?.remove()
       movingDot = null
       if (!options?.onStopReached) {
@@ -580,14 +631,14 @@ export function TripMap({
   onAnimationComplete,
 }: {
   plan: Plan
-  selectedDay?: number
+  selectedDay?: number | null
   focusedLabel?: string
   compact?: boolean
   animate?: boolean
   onStopReached?: (stopNumber: number) => Promise<void> | void
   onAnimationComplete?: () => void
 }) {
-  const [dayNumber, setDayNumber] = useState(selectedDay ?? plan.days[0]?.day)
+  const [dayNumber, setDayNumber] = useState<number | null>(selectedDay !== undefined ? selectedDay : (plan.days[0]?.day ?? null))
   const [googleFailed, setGoogleFailed] = useState(googleAuthFailed)
   const [mapEngine, setMapEngine] = useState<'goong' | 'osm' | 'google'>('osm')
   const mapContainer = useRef<HTMLDivElement>(null)
@@ -596,9 +647,12 @@ export function TripMap({
   completeRef.current = onAnimationComplete
   const stopReachedRef = useRef(onStopReached)
   stopReachedRef.current = onStopReached
-  const effectiveDay = selectedDay ?? dayNumber
-  const day = plan.days.find(item => item.day === effectiveDay) ?? plan.days[0]
-  const model = useMemo(() => day ? dayModel(plan, day) : null, [plan, day])
+  const effectiveDay = selectedDay !== undefined ? selectedDay : dayNumber
+  const day = effectiveDay == null ? null : (plan.days.find(item => item.day === effectiveDay) ?? plan.days[0])
+  const model = useMemo(() => {
+    if (effectiveDay == null) return plan.days.some(d => d.stops.length > 0) ? allDaysModel(plan) : null
+    return day ? dayModel(plan, day) : null
+  }, [plan, day, effectiveDay])
   const useGoogle = Boolean(googleKey && !googleFailed && !model?.mock)
   const googleData = plan.sources.some(source => source.provider === 'google_routes' || source.provider === 'google_places')
   const canRender = !!model?.pins.length && (useGoogle || !googleData)
@@ -644,29 +698,32 @@ export function TripMap({
     if (focusedLabel) controls.current?.focus(focusedLabel)
   }, [focusedLabel])
 
-  if (!day || !model) return <div className="map-panel"><p>Chưa có chặng nào để vẽ trên bản đồ.</p></div>
+  if (!model) return <div className="map-panel"><p>Chưa có chặng nào để vẽ trên bản đồ.</p></div>
+  const mapAriaLabel = day ? `Bản đồ tuyến ngày ${day.day}` : 'Bản đồ toàn tuyến'
   if (compact) {
     return <div className="map-panel trip-map trip-map-compact">
       {canRender
-        ? <div className="trip-map-canvas" ref={mapContainer} aria-label={'Bản đồ tuyến ngày ' + day.day} />
+        ? <div className="trip-map-canvas" ref={mapContainer} aria-label={mapAriaLabel} />
         : <p className="muted">Chưa có nền bản đồ cho tuyến này.</p>}
     </div>
   }
   const points = new Map([plan.originPoint, plan.destinationPoint].filter(point => point != null)
     .map(point => [point.id, point]))
-  for (const { place } of day.stops) points.set(place.canonicalId, { id: place.canonicalId, name: place.name, location: place.location })
+  const visibleStops = day ? day.stops : plan.days.flatMap(d => d.stops)
+  for (const { place } of visibleStops) points.set(place.canonicalId, { id: place.canonicalId, name: place.name, location: place.location })
   const missingGeometry = model.legs.some(leg => (leg.distanceMeters ?? 0) > 0 &&
     !leg.geometry?.length && !(useGoogle && leg.encodedPolyline))
   return <div className="map-panel trip-map">
-    {plan.days.length > 1 && <label>Ngày trên bản đồ<select value={day.day} onChange={event => setDayNumber(Number(event.target.value))}>
+    {plan.days.length > 1 && <label>Ngày trên bản đồ<select value={day?.day ?? ''} onChange={event => setDayNumber(event.target.value ? Number(event.target.value) : null)}>
+      <option value="">Tất cả các ngày</option>
       {plan.days.map(item => <option value={item.day} key={item.day}>Ngày {item.day}</option>)}
     </select></label>}
     {canRender ? <>
-      <label>Xem mốc trên bản đồ<select key={day.day} defaultValue="" onChange={event => controls.current?.focus(event.target.value)}>
+      <label>Xem mốc trên bản đồ<select key={day?.day ?? 'all'} defaultValue="" onChange={event => controls.current?.focus(event.target.value)}>
         <option value="">Toàn tuyến</option>
         {model.pins.map(pin => <option value={pin.label} key={pin.label}>{pin.label} · {pin.title}</option>)}
       </select></label>
-      <div className="trip-map-canvas" ref={mapContainer} aria-label={'Bản đồ tuyến ngày ' + day.day} />
+      <div className="trip-map-canvas" ref={mapContainer} aria-label={mapAriaLabel} />
     </>
       : <p>Chưa có nền bản đồ cho tuyến này. Có thể mở từng chặng bên dưới.</p>}
     {model.mock ? <p className="muted">Tuyến nét đứt là sơ đồ MOCK. Bấm mốc để xem giờ và hoạt động minh họa.</p>
@@ -678,7 +735,7 @@ export function TripMap({
         const from = points.get(leg.fromPlaceId)
         const to = points.get(leg.toPlaceId)
         const fromTitle = from?.name ?? plan.preferences.origin
-        const toTitle = to?.name ?? (day.endLeg ? plan.preferences.region : plan.preferences.origin)
+        const toTitle = to?.name ?? (day?.endLeg ? plan.preferences.region : plan.preferences.origin)
         return <li key={index}><a href={legDirections(leg, from?.location ?? fromTitle, to?.location ?? toTitle)} target="_blank" rel="noreferrer">
           {fromTitle} → {toTitle} <ExternalLink size={14} />
         </a>{leg.distanceMeters != null && <span className="muted"> · {km(leg.distanceMeters / 1000)} km</span>}</li>

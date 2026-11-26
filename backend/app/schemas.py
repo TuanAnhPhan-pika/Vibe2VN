@@ -309,6 +309,45 @@ class Totals(Schema):
     costComplete: bool
 
 
+LuxuryTier = Literal["Tiết kiệm", "Cân bằng", "Thoải mái", "Xa hoa"]
+
+
+class BookingLink(Schema):
+    partner: str
+    label: str
+    url: str
+
+
+class TimelineBookingMilestone(Schema):
+    stage: Literal["departure", "arrival_rental"]
+    category: Literal["bus", "flight", "car_rental"]
+    title: str
+    subtitle: str
+    links: list[BookingLink] = Field(default_factory=list)
+
+
+class StaySuggestion(Schema):
+    name: str
+    address: str = ""
+    luxuryTier: LuxuryTier
+    nightDay: int | None = Field(default=None, ge=1)
+    rating: float | None = Field(default=None, ge=0, le=5)
+    ratingCount: int | None = Field(default=None, ge=0)
+    thumbnailUrl: str | None = None
+    mapsUrl: str | None = None
+    otaSignals: list[str] = Field(default_factory=list)
+    dataStatus: DataStatus = "live"
+    links: list[BookingLink] = Field(default_factory=list)
+
+
+class AffiliateOffer(Schema):
+    category: Literal["hotel", "bus", "car_rental", "flight", "ticket"]
+    partner: str
+    title: str
+    subtitle: str
+    url: str
+
+
 class Plan(Schema):
     itineraryVersion: int = Field(ge=1, le=1000)
     preferences: Preferences
@@ -325,6 +364,9 @@ class Plan(Schema):
     feasibility: Literal["VERIFIED", "PROVISIONAL", "INFEASIBLE", "MOCK"]
     videoSource: VideoSource | None = None
     groupOffers: list[GroupOffer] = Field(default_factory=list)
+    affiliateOffers: list[AffiliateOffer] = Field(default_factory=list)
+    bookingMilestones: list[TimelineBookingMilestone] = Field(default_factory=list)
+    staySuggestions: list[StaySuggestion] = Field(default_factory=list)
     originPoint: TripPoint | None = None
     destinationPoint: TripPoint | None = None
 
@@ -416,8 +458,15 @@ class ChatDraft(Schema):
         return value
 
 
+class ChatTurn(Schema):
+    role: Literal["user", "assistant"]
+    text: str = Field(max_length=500)
+
+
 class ChatRequest(Schema):
     message: str = Field(min_length=1, max_length=2000)
     draft: ChatDraft
     field: Literal["origin", "region", "startAt", "days", "travelMode", "transport", "maxOneWayKm", "budgetVnd", "travelers", "wishes"] | None = None
     hasPlan: bool = False
+    history: list[ChatTurn] = Field(default_factory=list, max_length=10)
+    planSummary: str | None = Field(default=None, max_length=1000)

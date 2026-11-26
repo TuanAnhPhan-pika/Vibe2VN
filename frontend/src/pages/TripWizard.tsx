@@ -8,9 +8,6 @@ import { Modal } from '../components/Modal'
 import { Results } from './Results'
 import { useTripDistance } from '../useTripDistance'
 
-function Mark({ small = false }: { small?: boolean }) {
-  return <svg width={small ? 24 : 32} height={small ? 24 : 32} viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M5 7l11 20L27 7" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/><path d="M11 7l5 9 5-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/></svg>
-}
 const initialMessages = (): Message[] => [
   { id: crypto.randomUUID(), role: 'assistant', text: 'Mình sẽ cùng bạn biến cảm hứng từ video thành một chuyến đi có thể thực hiện.' },
   { id: crypto.randomUUID(), role: 'assistant', text: 'Bạn gửi video, rồi cho mình biết: bạn sẽ xuất phát từ đâu?' },
@@ -162,8 +159,7 @@ export default function TripWizard() {
     draft.useDemoVideo === lastPlan.preferences.useDemoVideo
   const completeDraft = ready(draft) ? draft : null
   const hasVideo = Boolean(video || sourceLink || draft.useDemoVideo)
-  const hasInputSource = hasVideo || Boolean(draft.wishes.trim())
-  const canSubmit = !busy && completeDraft !== null && hasInputSource
+  const canSubmit = !busy && completeDraft !== null
   const highlightPlan = canSubmit && (!canReplan || JSON.stringify(draft) !== JSON.stringify(lastPlan?.preferences))
   let planNotice = ''
   if (highlightPlan) {
@@ -171,9 +167,7 @@ export default function TripWizard() {
       ? 'Bấm Tính lại lịch để áp dụng điều kiện mới.'
       : hasVideo
         ? 'Mình đã nhận đủ thông tin và video. Bạn có thể nhắn thêm yêu cầu cụ thể hoặc bấm Tạo lịch ngay bên dưới nhé.'
-        : 'Mình đã nhận đủ thông tin và mong muốn của bạn. Bạn có thể gửi thêm video hoặc bấm Tạo lịch ngay bên dưới nhé.'
-  } else if (!busy && completeDraft && !hasInputSource) {
-    planNotice = 'Gửi tệp/link video hoặc nhắn mong muốn của bạn để mình tạo lịch nhé.'
+        : 'Mình đã nhận đủ điều kiện chuyến đi. Bạn có thể gửi thêm video/mong muốn hoặc bấm Tạo lịch ngay bên dưới nhé.'
   }
   const notice: Message | null = planNotice ? { id: 'plan-notice', role: 'assistant', text: planNotice } : null
   const visibleMessages = notice ? [...messages, notice] : messages
@@ -205,7 +199,6 @@ export default function TripWizard() {
   }
   function generate(prefs: PreferenceValues = draft as PreferenceValues, attached = video, link = sourceLink) {
     if (!ready(prefs)) { setError(new ApiError('Hãy điền đầy đủ các điều kiện chuyến đi, gồm cách đi xe và giới hạn quãng đường.')); return }
-    if (!attached && !link && !prefs.useDemoVideo && !prefs.wishes.trim()) { setError(new ApiError('Đính kèm tệp, dán link video hoặc nhập mong muốn chuyến đi.')); return }
     void run(async signal => {
       acceptPlan(await api.generate(prefs, attached, link, signal))
       setPlannedVideo(attached)
@@ -235,7 +228,11 @@ export default function TripWizard() {
     }
     if (echo) { add('user', text.trim()); setInput('') }
     void run(async signal => {
-      const reply = await api.chat(text.trim(), draft, field, !!lastPlan, signal)
+      const history = messages.slice(-6).map(m => ({ role: m.role, text: m.text.slice(0, 300) }))
+      const planSummary = lastPlan
+        ? `${lastPlan.preferences.origin} -> ${lastPlan.preferences.region}, ${lastPlan.preferences.days} ngày, điểm: ${lastPlan.days.flatMap(d => d.stops.map(s => s.place.name)).slice(0, 12).join(', ')}`.slice(0, 800)
+        : undefined
+      const reply = await api.chat(text.trim(), draft, field, !!lastPlan, signal, history, planSummary)
       setDraft(reply.draft); setField(reply.nextField); setSuggestions(reply.suggestions)
       if (!reply.readyToPlan) add('assistant', reply.reply)
       if (reply.replanAction && lastPlan) acceptPlan(await api.replan(lastPlan, reply.replanAction, signal))
@@ -345,7 +342,12 @@ export default function TripWizard() {
     <section className="chat-pane layla-chat-pane" aria-label="Trò chuyện với VIBE2VN">
       <header className="layla-chat-header">
         <a className="brand" href="#" onClick={e => { e.preventDefault(); log.current?.scrollTo({ top: 0 }) }}>
-          <Mark small /><span>VIBE2VN</span>
+          <img className="brand-logo-mark" src="/logo-mark.png" alt="Vibe2VN" />
+          <span className="brand-wordmark">
+            <span className="brand-navy">Vibe</span>
+            <span className="brand-teal">2</span>
+            <span className="brand-navy">VN</span>
+          </span>
         </a>
         <div className="layla-header-actions">
           <button type="button" className="layla-header-pill" disabled={busy} onClick={() => setModal('new')}>

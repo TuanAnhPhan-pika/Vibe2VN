@@ -45,9 +45,44 @@ export type Place = {
 }
 export type RouteLeg = { fromPlaceId: string; toPlaceId: string; mode: Mode; durationSeconds: number | null; distanceMeters: number | null; routeStatus: string; source: string; departureTime: string; trafficAware: boolean; fetchedAt?: string | null; geometry?: Location[][] | null; encodedPolyline?: string | null }
 export type Stop = { place: Place; arriveAt: string; departAt: string; visitDurationMinutes: number; locked: boolean; issues: string[]; leg: RouteLeg; openForFullVisit: boolean | null; matchedActivityIndex?: number | null }
+export type BookingLink = {
+  partner: string;
+  label: string;
+  url: string;
+}
+export type TimelineBookingMilestone = {
+  stage: 'departure' | 'arrival_rental';
+  category: 'bus' | 'flight' | 'car_rental';
+  title: string;
+  subtitle: string;
+  links: BookingLink[];
+}
+export type StaySuggestion = {
+  name: string;
+  address: string;
+  luxuryTier: 'Tiết kiệm' | 'Cân bằng' | 'Thoải mái' | 'Xa hoa';
+  nightDay?: number | null;
+  rating?: number | null;
+  ratingCount?: number | null;
+  thumbnailUrl?: string | null;
+  mapsUrl?: string | null;
+  otaSignals?: string[];
+  dataStatus?: string;
+  links: BookingLink[];
+}
+export type AffiliateOffer = {
+  category: 'hotel' | 'bus' | 'car_rental' | 'flight' | 'ticket';
+  partner: string;
+  title: string;
+  subtitle: string;
+  url: string;
+}
 export type Plan = {
   itineraryVersion: number; preferences: Preferences; dna: { scenes: string[]; mood: string[]; activityTags: string[]; aestheticTags: string[]; unknowns: string[]; confidence: number; activities?: VideoActivity[]; groups?: ExperienceGroup[] };
   groupOffers?: GroupOffer[];
+  affiliateOffers?: AffiliateOffer[];
+  bookingMilestones?: TimelineBookingMilestone[];
+  staySuggestions?: StaySuggestion[];
   candidates: Place[]; days: { day: number; date: string; stops: Stop[]; returnLeg: RouteLeg | null; endLeg?: RouteLeg | null }[];
   originPoint?: TripPoint | null; destinationPoint?: TripPoint | null;
   totals: { travelMinutes: number; distanceKm: number; costVndRange: [number, number] | null; transportCostVnd?: number | null; reportedSpendVndRange?: [number, number] | null; reportedSpendCount?: number; unknownPriceCount: number; costComplete: boolean };
