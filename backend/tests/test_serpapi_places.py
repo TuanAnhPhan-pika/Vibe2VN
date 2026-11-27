@@ -392,3 +392,71 @@ def test_admin_config_switches_serp_provider(monkeypatch, tmp_path):
     written = env_file.read_text(encoding="utf-8")
     assert "SERP_PROVIDER=serper" in written
     assert "GOONG_USE_SERP_ENRICH=true" in written
+
+
+async def test_serper_prioritizes_adventure_wishes_skips_redundant_photos_and_goong_fallback():
+    from unittest.mock import AsyncMock, MagicMock
+    from app.domain.geo_filter import GeoOrigin
+    from app.providers.serper_places import SerperPlaces
+    from app.schemas import ExperienceDNA, Photo
+    from app.services.intent_parser import TripIntent
+    from app.services.place_pool import PlaceDataPool
+
+    settings = Settings(
+        demo_provider=False,
+        map_provider="goong",
+        goong_api_key="test-goong",
+        goong_use_serp_enrich=True,
+        serp_provider="serper",
+        serper_api_key="serper-key-1",
+        require_opening_hours=False,
+    )
+    http = MagicMock()
+    http.settings = settings
+    serper = SerperPlaces(http)
+
+    dna = ExperienceDNA(scenes=[], mood=[], activities=[], activityTags=[], aestheticTags=[], unknowns=[], confidence=0.5)
+    prefs = Preferences(
+        origin="TP.HCM", region="Đà Lạt", days=1, startAt=datetime(2026, 6, 1, 8, 0, tzinfo=VN),
+        dayEndHour=22, wishes="muốn chơi zipline, đua xe go-kart, ăn đặc sản và đi chợ đêm",
+    )
+    queries = serper._build_discover_queries(dna, ["explore", "food"], prefs, 5)
+    assert "zipline" in queries
+    assert "đua xe go kart" in queries
+    assert any("đặc sản" in q or "quán ăn" in q for q in queries)
+    assert any("chợ đêm" in q for q in queries)
+    assert len(queries) <= 5
+
+    # photos() must not call /maps again when the place already has its cover thumbnail
+    serper.find_listing = AsyncMock()
+    already_has_photo = Place(
+        canonicalId="goong:gmap_ChIJ1",
+        name="SOHO Coffee",
+        category="catering.cafe",
+        location=Location(lat=10.33, lng=107.07),
+        photos=[Photo(ref="google-maps:ChIJ1:cover", thumbnailUrl="https://lh3.googleusercontent.com/grass-cs/ok")],
+        sources=[],
+        dataStatus="live",
+    )
+    assert await serper.photos([already_has_photo], "Vũng Tàu") is True
+    assert serper.find_listing.await_count == 0
+
+    # PlaceDataPool in Goong + Serper mode skips goong.discover when Serper succeeds
+    goong_places = MagicMock()
+    goong_places.discover = AsyncMock(return_value=[[already_has_photo]])
+    goong_places.register_external = MagicMock()
+    serper_mock = MagicMock()
+    serper_mock.discover = AsyncMock(return_value=[already_has_photo])
+    pool = PlaceDataPool(settings, goong_places, MagicMock(), MagicMock(), MagicMock(), serper_mock)
+    origin = GeoOrigin("goong:origin", Location(lat=10.77, lng=106.70))
+    intent = TripIntent(must_visit=[], avoid=[], soft_tags=["cafe"])
+
+    found, _ = await pool.discover(prefs, dna, intent, origin, destination=Location(lat=10.34, lng=107.08))
+    assert len(found) == 1
+    assert goong_places.discover.await_count == 0
+
+    # And automatically falls back to goong.discover when Serper returns empty
+    serper_mock.discover = AsyncMock(return_value=[])
+    found_fallback, _ = await pool.discover(prefs, dna, intent, origin, destination=Location(lat=10.34, lng=107.08))
+    assert len(found_fallback) == 1
+    assert goong_places.discover.await_count == 1

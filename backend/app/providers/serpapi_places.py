@@ -454,6 +454,8 @@ class SerpApiPlaces:
     price_source = "serpapi_maps_price"
     supports_photo_album = True
     goong_discover_limit = 2
+    per_query_limit = 12
+    review_limit = REVIEW_LIMIT
 
     def __init__(self, http):
         self.http = http
@@ -577,6 +579,8 @@ class SerpApiPlaces:
         async def attach(place):
             if self.unavailable:
                 return
+            if not self.supports_photo_album and place.photos:
+                return
             row = self.matched_places.get(place.canonicalId)
             if row is None:
                 row = await self.find_listing(place, region, photo_alias=True)
@@ -613,11 +617,7 @@ class SerpApiPlaces:
             pass
         return any(place.photos for place in eligible.values())
 
-    async def discover(self, dna, tags: list[str], prefs: Preferences, center: Location | None = None) -> list[Place]:
-        settings = self.http.settings
-        if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not self._has_key(settings):
-            return []
-        query_limit = self.goong_discover_limit if settings.map_provider == "goong" else 4
+    def _build_discover_queries(self, dna, tags: list[str], prefs: Preferences, query_limit: int) -> list[str]:
         from app.services.place_pool import SEARCH_TERMS, activity_phrases, archetype_queries
         queries = archetype_queries(dna, limit=3)
         for phrase in activity_phrases(dna, limit=2):
@@ -641,6 +641,14 @@ class SerpApiPlaces:
                     queries.append(fallback_explore)
         if not queries:
             queries = ["điểm du lịch nổi tiếng", "quán cà phê ăn uống nổi tiếng"]
+        return queries[:query_limit]
+
+    async def discover(self, dna, tags: list[str], prefs: Preferences, center: Location | None = None) -> list[Place]:
+        settings = self.http.settings
+        if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not self._has_key(settings):
+            return []
+        query_limit = self.goong_discover_limit if settings.map_provider == "goong" else 4
+        queries = self._build_discover_queries(dna, tags, prefs, query_limit)
 
         async def fetch_query(term: str):
             cache_key = self._discover_cache_key(prefs.region, term)
@@ -653,7 +661,7 @@ class SerpApiPlaces:
                 if isinstance(payload, dict) and payload.get("local_results"):
                     _DISCOVER_CACHE[cache_key] = payload
             found = []
-            for row in (payload.get("local_results") or [])[:12]:
+            for row in (payload.get("local_results") or [])[:self.per_query_limit]:
                 if isinstance(row, dict) and (place := _serpapi_row_to_place(
                     row, prefs, require_opening_hours=settings.require_opening_hours, prefix=settings.map_provider,
                     attribution=self.attribution, places_source=self.places_source, price_source=self.price_source,
@@ -662,7 +670,7 @@ class SerpApiPlaces:
                     found.append(place)
             return found
 
-        batches = await asyncio.gather(*(fetch_query(q) for q in queries[:query_limit]), return_exceptions=True)
+        batches = await asyncio.gather(*(fetch_query(q) for q in queries), return_exceptions=True)
         by_id = {}
         for batch in batches:
             if isinstance(batch, list):
@@ -721,4 +729,4 @@ class SerpApiPlaces:
 
     async def reviews(self, matches):
         candidates = [(place, pid) for place, pid in matches if place.price.maxVnd is None or not place.reviewHighlights]
-        await asyncio.gather(*(self.add_reviews(place, pid) for place, pid in candidates[:REVIEW_LIMIT]))
+        await asyncio.gather(*(self.add_reviews(place, pid) for place, pid in candidates[:self.review_limit]))

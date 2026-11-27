@@ -222,7 +222,11 @@ export default function AdminConfig() {
 
               <ToggleRow
                 title={`GOONG_USE_SERP_ENRICH (Bổ sung sao/giá ${config.serp_provider === 'serper' ? 'Serper' : 'SerpApi'} khi dùng Goong)`}
-                desc={`FALSE: chạy thuần 100% Goong.io (không gọi SerpApi/Serper); TRUE: gọi thêm ${config.serp_provider === 'serper' ? 'Serper.dev' : 'SerpApi'} để lấy ảnh, rating, review & giá/người.`}
+                desc={
+                  config.serp_provider === 'serper'
+                    ? 'FALSE: chạy thuần 100% Goong.io; TRUE: Serper tìm địa điểm (ảnh, sao, giờ, review) + Goong chỉ tính đường & bản đồ (tự fallback Goong nếu Serper lỗi).'
+                    : 'FALSE: chạy thuần 100% Goong.io (không gọi SerpApi); TRUE: gọi thêm SerpApi để lấy ảnh, rating, review & giá/người.'
+                }
               >
                 <ChoiceButton active={!config.goong_use_serp_enrich} disabled={saving !== null} label="FALSE · Thuần Goong" onClick={() => void patchConfig('GOONG_USE_SERP_ENRICH', { goong_use_serp_enrich: false })} />
                 <ChoiceButton active={config.goong_use_serp_enrich} disabled={saving !== null} label={config.serp_provider === 'serper' ? 'TRUE · Goong + Serper' : 'TRUE · Goong + SerpApi'} onClick={() => void patchConfig('GOONG_USE_SERP_ENRICH', { goong_use_serp_enrich: true })} />

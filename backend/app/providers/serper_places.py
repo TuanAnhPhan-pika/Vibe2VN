@@ -1,7 +1,10 @@
+import re
+
 from app.errors import PlannerError
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy
 from app.providers.serpapi_places import SerpApiPlaces
+from app.schemas import Preferences
 from app.services.intent_parser import plain
 
 MAPS_API = "https://google.serper.dev/maps"
@@ -14,6 +17,27 @@ HOURS_SOURCE = "serper_maps_hours"
 PHOTO_SOURCE = "serper_maps_photos"
 PLACES_SOURCE = "serper_maps_places"
 PRICE_SOURCE = "serper_maps_price"
+
+WISH_ACTIVITY_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\bzipline\b", "zipline"),
+    (r"\b(?:go[\s-]?kart|kart|dua xe)\b", "đua xe go kart"),
+    (r"\b(?:cano|ca no|moto nuoc|jet[\s-]?ski)\b", "cano mô tô nước"),
+    (r"\b(?:patin|truot patin|roller)\b", "sân trượt patin"),
+    (r"\b(?:du luon|paragliding)\b", "dù lượn"),
+    (r"\b(?:dua ngua|cuoi ngua)\b", "cưỡi ngựa đua ngựa"),
+    (r"\b(?:cheo sup|kayak|sup)\b", "chèo SUP kayak"),
+    (r"\b(?:lan bien|lan san ho|snorkeling|diving)\b", "lặn biển san hô"),
+    (r"\b(?:truot thac|canyoning|vuot thac)\b", "trượt thác"),
+    (r"\b(?:cong vien nuoc|water park)\b", "công viên nước"),
+    (r"\b(?:cap treo|cable car)\b", "cáp treo"),
+    (r"\b(?:cam giac manh|khu vui choi|cong vien giai tri|theme park)\b", "khu vui chơi giải trí"),
+    (r"\b(?:ban cung|leo nui|bowling)\b", "khu vui chơi thể thao"),
+)
+
+_FOOD_TOKENS = ("nha hang", "quan an", "hai san", "dac san", "an uong", "am thuc", "an toi", "an trua", "an sang")
+_CAFE_TOKENS = ("ca phe", "cafe", "coffee", "tra sua", "bakery", "hoang hon")
+_EXPLORE_TOKENS = ("bien", "tham quan", "du lich", "cong vien", "thien nhien", "hai dang", "khu vui choi", "zipline", "kart", "cano", "patin", "du luon", "ngua", "cap treo", "lan bien", "kayak", "sup")
+_NIGHT_TOKENS = ("cho dem", "pho di bo", "bar", "pub", "acoustic", "buoi toi", "ban dem", "an toi")
 
 
 def _normalize_place_row(item: dict) -> dict:
@@ -72,13 +96,88 @@ class SerperPlaces(SerpApiPlaces):
     places_source = PLACES_SOURCE
     price_source = PRICE_SOURCE
     supports_photo_album = False
-    goong_discover_limit = 4
+    goong_discover_limit = 5
+    per_query_limit = 6
+    review_limit = 3
 
     def _has_key(self, settings) -> bool:
         return bool(getattr(settings, "serper_api_keys", None) or getattr(settings, "serper_api_key", ""))
 
     def _discover_cache_key(self, region: str, term: str) -> tuple[str, str]:
         return (f"serper:{plain(region)}", plain(term))
+
+    def _build_discover_queries(self, dna, tags: list[str], prefs: Preferences, query_limit: int) -> list[str]:
+        from app.services.place_pool import SEARCH_TERMS, activity_phrases, archetype_queries
+
+        wishes_norm = plain(prefs.wishes or "")
+        sessions = set(prefs.activeSessions or ["morning", "afternoon", "evening"])
+        wants_evening = prefs.dayEndHour >= 20 and "evening" in sessions
+        effective_limit = min(query_limit, 5 if wants_evening else 4)
+
+        queries: list[str] = []
+
+        def add(term: str | None) -> None:
+            if not term:
+                return
+            cleaned = term.strip()
+            if not cleaned:
+                return
+            norm = plain(cleaned)
+            if any(plain(q) == norm for q in queries):
+                return
+            queries.append(cleaned)
+
+        # Priority 1: Explicit adventure/activity wishes (zipline, go-kart, cano, patin, dù lượn, đua ngựa, ...)
+        for pattern, term in WISH_ACTIVITY_PATTERNS:
+            if re.search(pattern, wishes_norm):
+                add(term)
+                if len(queries) >= 2:
+                    break
+
+        # Priority 2: Specific activities extracted from video ExperienceDNA
+        for phrase in activity_phrases(dna, limit=2):
+            if len(queries) >= 2:
+                break
+            add(phrase)
+        for query in archetype_queries(dna, limit=2):
+            if len(queries) >= 2:
+                break
+            add(query)
+
+        # Priority 3: Balanced core buckets so no single category crowds out the Top-N shortlist
+        def has_bucket(tokens: tuple[str, ...]) -> bool:
+            return any(any(tok in plain(q) for tok in tokens) for q in queries)
+
+        tag_set = set(tags)
+        if len(queries) < effective_limit and not has_bucket(_EXPLORE_TOKENS):
+            if ({"sea", "beach"} & tag_set) or "bien" in wishes_norm:
+                add("bãi biển đẹp")
+            else:
+                add("điểm du lịch tham quan nổi tiếng")
+
+        if len(queries) < effective_limit and not has_bucket(_FOOD_TOKENS):
+            if "seafood" in tag_set or "hai san" in wishes_norm:
+                add("nhà hàng hải sản ngon")
+            else:
+                add("quán ăn đặc sản ngon")
+
+        if len(queries) < effective_limit and not has_bucket(_CAFE_TOKENS):
+            if "cafe" in tag_set or any(k in wishes_norm for k in ("ca phe", "cafe", "coffee", "hoang hon")):
+                add("quán cà phê ngắm hoàng hôn" if "hoang hon" in wishes_norm else "quán cà phê view đẹp")
+
+        if wants_evening and len(queries) < effective_limit and not has_bucket(_NIGHT_TOKENS):
+            add("chợ đêm phố đi bộ ăn tối")
+
+        # Fill any remaining slot from tags or general sightseeing
+        for tag in tags:
+            if len(queries) >= effective_limit:
+                break
+            add(SEARCH_TERMS.get(tag))
+        for fallback in ("điểm du lịch nổi tiếng", "quán ăn ngon", "quán cà phê view đẹp"):
+            if len(queries) >= effective_limit:
+                break
+            add(fallback)
+        return queries[:effective_limit]
 
     async def _post(self, url: str, body: dict) -> dict:
         keys = getattr(self.http.settings, "serper_api_keys", None) or (
