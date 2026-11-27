@@ -118,7 +118,18 @@ def filter_by_road(
             reason = "OUTSIDE_MAX_KM"
         if reason:
             if place.canonicalId in locked:
-                raise PlannerError("MUST_VISIT_CONFLICT", f"Điểm bắt buộc “{place.name}” không đáp ứng điều kiện. Hãy đổi ngày/giới hạn hoặc bỏ bắt buộc.", details=[{"placeId": place.canonicalId, "reason": reason}])
+                hints = {
+                    "OUTSIDE_MAX_KM": "Bấm Sửa điều kiện để tăng giới hạn quãng đường một chiều (km) hoặc bỏ khóa điểm này.",
+                    "NO_ROUTE": "Bấm Sửa điều kiện để đổi phương tiện (ví dụ sang Ô tô hoặc Xe máy) hoặc đổi điểm xuất phát gần điểm đến hơn.",
+                    "BUSINESS_NOT_OPERATIONAL": "Địa điểm này hiện đã đóng cửa hoặc ngừng hoạt động; hãy bấm Sửa điều kiện để bỏ khóa và chọn điểm khác.",
+                }
+                raise PlannerError(
+                    "MUST_VISIT_CONFLICT",
+                    f"Điểm bắt buộc “{place.name}” không thể xếp vì {ROAD_FILTER_LABELS[reason]}.",
+                    409,
+                    [{"placeId": place.canonicalId, "name": place.name, "reason": reason}],
+                    action_hint=hints.get(reason),
+                )
             warnings.append(f"Bỏ qua {place.name} vì {ROAD_FILTER_LABELS[reason]}.")
         else:
             place.distanceFromOriginMeters = leg.distanceMeters

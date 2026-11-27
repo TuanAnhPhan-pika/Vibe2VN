@@ -593,9 +593,45 @@ async def schedule(
     scheduled = {s.place.canonicalId for d in days for s in d.stops}
     missing = locked - scheduled
     if missing:
-        raise PlannerError("MUST_VISIT_CONFLICT", "Không thể xếp đủ các điểm bắt buộc trong giờ mở cửa, ngân sách và khung ngày đã chọn. Hãy đổi ngày/giờ hoặc điều kiện.", details=[{"placeId": p, "reason": "HOURS_ROUTE_OR_BUDGET_CONFLICT"} for p in sorted(missing)])
+        by_id = {p.canonicalId: p for p in candidates}
+        timing_names = {
+            "morning": "buổi sáng (07–11h)",
+            "lunch": "buổi trưa (11–14h)",
+            "afternoon": "buổi chiều (14–17h30)",
+            "evening": "buổi tối (17h30+)",
+        }
+        labels = []
+        details = []
+        for pid in sorted(missing):
+            place = by_id.get(pid)
+            name = place.name if place else pid
+            timing = _must_visit_timing_for(place, prefs) if place else None
+            slot_desc = None
+            if timing:
+                parts = []
+                if timing.day:
+                    parts.append(f"Ngày {timing.day}")
+                if timing.mode == "exact" and timing.exactTime:
+                    parts.append(f"lúc {timing.exactTime}")
+                elif timing.mode in timing_names:
+                    parts.append(timing_names[timing.mode])
+                slot_desc = " ".join(parts) if parts else None
+            labels.append(f"“{name}” ({slot_desc})" if slot_desc else f"“{name}”")
+            details.append({"placeId": pid, "name": name, "requestedSlot": slot_desc, "reason": "HOURS_ROUTE_OR_BUDGET_CONFLICT"})
+        raise PlannerError(
+            "MUST_VISIT_CONFLICT",
+            f"Không thể xếp điểm bắt buộc {', '.join(labels)} vì xung đột với giờ mở cửa thực tế, thời gian di chuyển hoặc trùng khung giờ với điểm khóa khác.",
+            409,
+            details,
+            action_hint="Bấm Sửa điều kiện để đổi khung giờ sang Linh hoạt / giờ khác, tăng giờ kết thúc ngày, hoặc bỏ khóa bớt điểm bị trùng giờ.",
+        )
     if not days:
-        raise PlannerError("NO_FEASIBLE_PLAN", "Chưa tìm được lịch khả thi. Hãy nới phạm vi, đổi giờ/ngày hoặc ngân sách; không có tuyến/giờ xác minh sẽ không được giả định là hợp lệ.")
+        raise PlannerError(
+            "NO_FEASIBLE_PLAN",
+            "Chưa xếp được lịch trình khả thi trong khung giờ khởi hành, giờ mở cửa và ngân sách hiện tại.",
+            409,
+            action_hint="Bấm Sửa điều kiện để đổi giờ khởi hành sớm hơn, kéo dài giờ kết thúc ngày, tăng giới hạn km hoặc tắt ngân sách cứng.",
+        )
     if len(days) < prefs.days:
         warnings.append(f"Chỉ xếp được {len(days)}/{prefs.days} ngày; chưa đủ địa điểm khả thi để lấp các ngày còn lại.")
     for place in remaining.values():

@@ -56,7 +56,18 @@ def budget_candidates(candidates, prefs, locked):
             continue
         reason = "NO_PRICE" if price is None else "ABOVE_BUDGET"
         if place.canonicalId in locked:
-            raise PlannerError("MUST_VISIT_CONFLICT", f"Chưa thể xếp điểm bắt buộc “{place.name}” trong ngân sách.", details=[{"placeId": place.canonicalId, "reason": reason}])
+            hint = (
+                "Bấm Sửa điều kiện và tắt “Chỉ xếp lượt ghé có giá trong ngân sách”, hoặc bỏ khóa điểm này."
+                if reason == "MISSING_PRICE"
+                else "Bấm Sửa điều kiện để tăng ngân sách chuyến đi, tắt ngân sách cứng, hoặc bỏ khóa điểm này."
+            )
+            raise PlannerError(
+                "MUST_VISIT_CONFLICT",
+                f"Không thể xếp điểm bắt buộc “{place.name}” vì {BUDGET_LABELS[reason]}.",
+                409,
+                [{"placeId": place.canonicalId, "name": place.name, "reason": reason}],
+                action_hint=hint,
+            )
         rejected.append(f"Loại {place.name}: {BUDGET_LABELS[reason]} ({reason}).")
     return valid, rejected
 

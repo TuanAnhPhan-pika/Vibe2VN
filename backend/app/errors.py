@@ -16,8 +16,16 @@ def _default_action_hint(code: str, status: int) -> str | None:
         return "Đợi vài giây rồi bấm Thử lại."
     if status in (502, 503, 504) or code in _TRANSIENT_CODES:
         return "Máy chủ hoặc dịch vụ ngoài đang bận/khởi động. Bấm Thử lại sau vài giây."
+    if code == "LIMIT_BELOW_DESTINATION":
+        return "Bấm Sửa điều kiện để tăng giới hạn quãng đường một chiều (km) lớn hơn khoảng cách tới điểm đến."
+    if code == "DESTINATION_ROUTE_UNAVAILABLE":
+        return "Nếu điểm đến là đảo hoặc xa, hãy đặt điểm xuất phát tại ngay điểm đến hoặc đổi sang Ô tô/Xe máy."
+    if code == "INVALID_DAY_WINDOW":
+        return "Bấm Sửa điều kiện để chọn giờ khởi hành sớm hơn giờ kết thúc ngày."
+    if code == "LOCKED_STOP":
+        return "Bấm “Bỏ bắt buộc” trên điểm đó trước khi xóa hoặc thay thế."
     if status == 409:
-        return "Chọn một địa điểm thay thế gợi ý bên dưới hoặc nới điều kiện chuyến đi."
+        return "Chọn một địa điểm thay thế gợi ý bên dưới hoặc bấm Sửa điều kiện để nới ràng buộc chuyến đi."
     return None
 
 
