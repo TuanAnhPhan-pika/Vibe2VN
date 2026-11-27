@@ -70,7 +70,7 @@ def _has_meal_in_window(stops: list[PlanStop], start_h: float, end_h: float) -> 
     return False
 
 
-def _time_context_adjustment(place: Place, arrival, stops: list[PlanStop], wishes_plain: str = "") -> float:
+def _time_context_adjustment(place: Place, arrival, stops: list[PlanStop], wishes_plain: str = "", *, wait_minutes: float = 0.0) -> float:
     if place.dataStatus == "fixture":
         return 0.0
     hour = arrival.hour + arrival.minute / 60.0
@@ -112,7 +112,7 @@ def _time_context_adjustment(place: Place, arrival, stops: list[PlanStop], wishe
         skip_breakfast = "bo an sang" in wishes_plain or "khong an sang" in wishes_plain
         skip_lunch = "bo an trua" in wishes_plain or "khong an trua" in wishes_plain
         skip_dinner = "bo an toi" in wishes_plain or "khong an toi" in wishes_plain
-        if meal_role != "none":
+        if meal_role != "none" and wait_minutes < 45.0:
             if 7.0 <= effective_hour <= 9.25 and is_breakfast and not skip_breakfast and not _has_meal_in_window(stops, 6.5, 9.5):
                 score += 75.0
             elif 10.75 <= effective_hour <= 13.5 and not skip_lunch and not _has_meal_in_window(stops, 10.5, 13.75):
@@ -381,7 +381,8 @@ async def schedule(
                     repeat_penalty = 18
                     best_match = None
                 coverage_bonus = 1.2 * coverage_weight * new_match.score if new_match and new_match.score >= 5 else 0
-                time_adj = _time_context_adjustment(place, arrival, stops, wishes_plain=wishes_plain)
+                wait_minutes = max(0.0, (arrival - (paced_current + timedelta(seconds=estimated.durationSeconds, minutes=BUFFER_MINUTES))).total_seconds() / 60.0)
+                time_adj = _time_context_adjustment(place, arrival, stops, wishes_plain=wishes_plain, wait_minutes=wait_minutes)
                 matched_night = place.dataStatus != "fixture" and bool(
                     re.search(r"\b(ve dem|ban dem|buoi toi|len den)\b", plain(" ".join(place.reasons)))
                 )
