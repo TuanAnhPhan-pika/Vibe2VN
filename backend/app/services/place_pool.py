@@ -214,7 +214,7 @@ class PlaceDataPool:
         for place in by_id.values():
             dedup_key = (plain(place.name).strip(), round(place.location.lat, 3), round(place.location.lng, 3))
             existing = deduped.get(dedup_key)
-            if existing is None or (bool(place.openWindows), place.rating is not None, place.canonicalId.startswith("geoapify:gmap_")) > (bool(existing.openWindows), existing.rating is not None, existing.canonicalId.startswith("geoapify:gmap_")):
+            if existing is None or (bool(place.openWindows), place.rating is not None, ":gmap_" in place.canonicalId) > (bool(existing.openWindows), existing.rating is not None, ":gmap_" in existing.canonicalId):
                 deduped[dedup_key] = place
         by_id = {place.canonicalId: place for place in deduped.values()}
         # Resolve hard names only through the provider, before filtering; ambiguous names conflict.

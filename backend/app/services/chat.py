@@ -49,7 +49,7 @@ def _parse_timing_answer(message: str, max_days: int = 5) -> MustVisitTiming | N
 
 def _extract_inline_must_visits(message: str, draft: ChatDraft) -> None:
     for match in re.finditer(
-        r"(?:nhat dinh ghe|bat buoc ghe|phai ghe|phai di)\s+([^,.;\n]{2,60})",
+        r"(?:nhất định ghé|bắt buộc ghé|phải ghé|phải đi|nhat dinh ghe|bat buoc ghe|phai ghe|phai di)\s+([^,.;\n]{2,60})",
         message,
         re.IGNORECASE,
     ):
@@ -58,7 +58,7 @@ def _extract_inline_must_visits(message: str, draft: ChatDraft) -> None:
             continue
         # Separate optional trailing time/day phrase from the place name
         place_part = re.split(
-            r"\s+(?:luc|vao|buoi|sang|trua|chieu|toi|ngay\s+\d)\b",
+            r"\s+(?:lúc|vào|buổi|sáng|trưa|chiều|tối|ngày\s+\d|luc|vao|buoi|sang|trua|chieu|toi|ngay\s+\d)\b",
             raw_clause,
             maxsplit=1,
             flags=re.IGNORECASE,
