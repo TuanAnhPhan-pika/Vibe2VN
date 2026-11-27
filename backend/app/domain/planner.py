@@ -391,6 +391,9 @@ async def schedule(
                     and req_bounds is not None
                     and (req_bounds[0] - (paced_current + timedelta(seconds=estimated.durationSeconds, minutes=BUFFER_MINUTES))).total_seconds() > 75 * 60
                 )
+                is_deferred = defer_timed_req or (
+                    required and current.hour < 16 and arrival.hour >= 17 and inbound_minutes >= 120
+                )
                 # Ensure optional stops do not overrun an upcoming timed required stop on this day.
                 if not required:
                     opt_depart = arrival + timedelta(minutes=place.visitDurationMinutes)
@@ -407,8 +410,8 @@ async def schedule(
                             break
                     if overruns_timed:
                         continue
-                priority = (defer_timed_req or not required, closing if required else day_end, -utility, place.canonicalId)
-                jump_to_evening = (not required) and (current.hour < 16) and (arrival.hour >= 17 and inbound_minutes >= 120)
+                priority = (is_deferred, not required, closing if required else day_end, -utility, place.canonicalId)
+                jump_to_evening = is_deferred or ((not required) and (current.hour < 16) and (arrival.hour >= 17 and inbound_minutes >= 120))
                 options.append((priority, place, detour_minutes, best_match, jump_to_evening))
             sorted_options = sorted(options, key=lambda item: item[0])
             if not (over_unit_budget and need_forced_dinner):

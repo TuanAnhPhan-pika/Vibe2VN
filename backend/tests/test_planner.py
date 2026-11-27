@@ -515,3 +515,52 @@ async def test_must_visit_timing_schedules_exact_slot_and_conflicts_when_closed(
     ans = chat(ChatRequest(message="Ngày 2 16:30", draft=ChatDraft.model_validate(ask["draft"]), field=ask["nextField"]))
     assert ans["readyToPlan"] is True
     assert ans["draft"]["mustVisitTimings"]["Đồi Con Heo"] == {"mode": "exact", "exactTime": "16:30", "day": 2}
+
+
+async def test_locked_evening_stop_does_not_delay_morning_departure():
+    from app.domain.planner import schedule
+    from app.schemas import Location, MustVisitTiming, OpenWindow, Place, Preferences, RouteLeg
+    from app.timezones import VN
+
+    start = datetime(2026, 11, 29, 7, 0, tzinfo=VN)
+    full_day = [OpenWindow(start=datetime(2026, 11, 29, 7, 0, tzinfo=VN), end=datetime(2026, 11, 29, 22, 0, tzinfo=VN))]
+    night_only = [OpenWindow(start=datetime(2026, 11, 29, 17, 30, tzinfo=VN), end=datetime(2026, 11, 29, 23, 0, tzinfo=VN))]
+    mk = lambda cid, name, cat, tags, lat, win, slot=None: Place(
+        canonicalId=cid, name=name, category=cat, location=Location(lat=lat, lng=107.08),
+        address="Vũng Tàu", tags=tags, rating=4.6, ratingCount=800, openWindows=win,
+        visitDurationMinutes=60, score=82, preferredTimeSlot=slot, dataStatus="live", sources=[],
+    )
+    oc_dem = mk("goong:oc_dem", "Ốc Đêm", "catering.restaurant.seafood", ["food", "restaurant", "seafood"], 10.33, night_only, slot="night")
+    beach = mk("goong:beach", "Bãi Sau Vũng Tàu", "beach", ["sea", "beach", "nature"], 10.34, full_day)
+    cafe = mk("goong:cafe", "SOHO Coffee", "catering.cafe", ["cafe"], 10.35, full_day)
+    origin_id, dest_id = "goong:origin", "goong:dest"
+    ids = [origin_id, dest_id, oc_dem.canonicalId, beach.canonicalId, cafe.canonicalId]
+
+    def make_leg(a, b, dep):
+        secs = 7200 if a == origin_id else 600
+        return RouteLeg(
+            fromPlaceId=a, toPlaceId=b, mode="DRIVE", departureTime=dep,
+            distanceMeters=95000 if a == origin_id else 2500, durationSeconds=secs,
+            routeStatus="OK", source="goong_routes",
+        )
+
+    matrix = {(a, b): make_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return make_leg(a, b, dep)
+
+    prefs = Preferences(
+        origin="TP.HCM", region="Vũng Tàu", days=1, startAt=start, dayEndHour=22,
+        maxOneWayKm=150, budgetVnd=2_000_000, travelers=2, travelMode="DRIVE",
+        tripEnd="destination", useDemoVideo=False,
+        mustVisit=[oc_dem.canonicalId],
+        mustVisitTimings={oc_dem.canonicalId: MustVisitTiming(mode="evening")},
+    )
+    days, _, _, _ = await schedule([oc_dem, beach, cafe], prefs, {oc_dem.canonicalId}, origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    stops = days[0].stops
+    # First stop must depart around 07:00 and arrive in the morning (~09:05), NOT skip to 18:00!
+    assert stops[0].place.canonicalId != oc_dem.canonicalId
+    assert stops[0].arriveAt.hour < 11
+    oc_stop = next(s for s in stops if s.place.canonicalId == oc_dem.canonicalId)
+    assert oc_stop.arriveAt.hour >= 17
