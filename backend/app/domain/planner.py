@@ -182,7 +182,8 @@ async def schedule(
             else min(len(remaining), max(2, target_units + (2 if explicit_target is None else 0)))
         )
         day_visit_budget = min(int(max(4.0, day_span_hours - 1.5) * 60), max(420, target_units * 65))
-        for stop_idx in range(max_stops_today):
+        clock_jumps = 0
+        for stop_idx in range(max_stops_today + 2):
             day_visit_minutes = sum(s.visitDurationMinutes for s in stops)
             units_used = sum(max(1, s.place.activityWeight) for s in stops)
             has_remaining_locked = any(p.canonicalId in locked for p in remaining.values())
@@ -420,10 +421,38 @@ async def schedule(
                 except PlannerError:
                     warnings.append(f"Không xác minh được chặng đến {place.name} bằng {prefs.travelMode}.")
             if not chosen:
+                # If remaining restaurants/seafood were only skipped because of the 3-hour meal gap
+                # (e.g. early lunch finished around noon), advance the clock to the next meal/evening slot
+                # instead of ending the day at noon and leaving the entire afternoon/evening empty.
+                if (
+                    has_live_candidates
+                    and clock_jumps < 2
+                    and current < day_end - timedelta(minutes=90)
+                    and len(stops) < max_stops_today
+                ):
+                    meal_stops = [s for s in stops if venue_kind(s.place) in {"restaurant", "seafood"}]
+                    has_more_meals = (
+                        sum(1 for s in stops if venue_kind(s.place) in {"restaurant", "seafood"}) < max_meals
+                        and any(venue_kind(p) in {"restaurant", "seafood"} for p in remaining.values())
+                    )
+                    next_clock = None
+                    if meal_stops and has_more_meals:
+                        cooldown_end = meal_stops[-1].arriveAt + timedelta(hours=3)
+                        dinner_floor = day_start.replace(hour=17, minute=45, second=0, microsecond=0)
+                        if cooldown_end > current:
+                            next_clock = cooldown_end
+                        elif need_forced_dinner and dinner_floor > current:
+                            next_clock = dinner_floor
+                    if next_clock is not None and next_clock < day_end - timedelta(minutes=60):
+                        current = next_clock
+                        clock_jumps += 1
+                        continue
                 break
             stops.append(chosen)
             current, location = chosen.departAt, chosen.place.canonicalId
             remaining.pop(location)
+            if len(stops) >= max_stops_today:
+                break
         if stops:
             should_reorder = not has_live_candidates or any(
                 s.place.openingHoursQuality == "CURRENT_NEXT_7_DAYS" for s in stops

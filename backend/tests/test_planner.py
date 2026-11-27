@@ -403,3 +403,50 @@ async def test_ai_place_tagger_and_disneyland_matching(monkeypatch):
         assert "entertainment.amusement" in label
     finally:
         await http.close()
+
+
+async def test_planner_advances_clock_past_meal_gap_instead_of_ending_at_noon():
+    from app.domain.planner import schedule
+    from app.schemas import Location, OpenWindow, Place, Preferences, RouteLeg
+    from app.timezones import VN
+
+    start = datetime(2026, 11, 29, 7, 0, tzinfo=VN)
+    full_day = [OpenWindow(start=datetime(2026, 11, 29, 7, 0, tzinfo=VN), end=datetime(2026, 11, 29, 22, 0, tzinfo=VN))]
+    mk = lambda cid, name, cat, tags, lat, score, dur=45: Place(
+        canonicalId=cid, name=name, category=cat, location=Location(lat=lat, lng=107.08),
+        address="Vũng Tàu", tags=tags, rating=4.5, ratingCount=500, openWindows=full_day,
+        visitDurationMinutes=dur, score=score, dataStatus="live", sources=[],
+    )
+    places = [
+        mk("goong:c1", "SOHO Coffee", "catering.cafe", ["cafe"], 10.330, 80),
+        mk("goong:r1", "SOHO Restaurant", "catering.restaurant", ["food", "restaurant"], 10.335, 78, dur=75),
+        mk("goong:c2", "The Hill Coffee", "catering.cafe", ["cafe"], 10.340, 76),
+        mk("goong:r2", "Hải Sản Gành Hào", "catering.restaurant.seafood", ["food", "restaurant", "seafood"], 10.345, 74, dur=75),
+    ]
+    origin_id, dest_id = "goong:origin", "goong:dest"
+    ids = [origin_id, dest_id, *(p.canonicalId for p in places)]
+
+    def make_leg(a, b, dep):
+        secs = 7200 if a == origin_id else 600
+        return RouteLeg(
+            fromPlaceId=a, toPlaceId=b, mode="DRIVE", departureTime=dep,
+            distanceMeters=90000 if a == origin_id else 2500, durationSeconds=secs,
+            routeStatus="OK", source="goong_routes",
+        )
+
+    matrix = {(a, b): make_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return make_leg(a, b, dep)
+
+    prefs = Preferences(
+        origin="TP.HCM", region="Vũng Tàu", days=1, startAt=start, dayEndHour=22,
+        maxOneWayKm=150, budgetVnd=2_000_000, travelers=2, travelMode="DRIVE",
+        tripEnd="destination", useDemoVideo=False, wishes="thích biển, hải sản và cà phê ngắm hoàng hôn",
+    )
+    days, _, _, _ = await schedule(places, prefs, set(), origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    assert len(days) == 1
+    scheduled_ids = [s.place.canonicalId for s in days[0].stops]
+    assert "goong:r2" in scheduled_ids
+    assert days[0].stops[-1].arriveAt.hour >= 13

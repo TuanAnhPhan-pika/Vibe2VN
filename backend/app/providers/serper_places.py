@@ -72,6 +72,7 @@ class SerperPlaces(SerpApiPlaces):
     places_source = PLACES_SOURCE
     price_source = PRICE_SOURCE
     supports_photo_album = False
+    goong_discover_limit = 4
 
     def _has_key(self, settings) -> bool:
         return bool(getattr(settings, "serper_api_keys", None) or getattr(settings, "serper_api_key", ""))

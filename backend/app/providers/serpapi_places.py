@@ -453,6 +453,7 @@ class SerpApiPlaces:
     places_source = "serpapi_maps_places"
     price_source = "serpapi_maps_price"
     supports_photo_album = True
+    goong_discover_limit = 2
 
     def __init__(self, http):
         self.http = http
@@ -616,7 +617,7 @@ class SerpApiPlaces:
         settings = self.http.settings
         if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not self._has_key(settings):
             return []
-        query_limit = 2 if settings.map_provider == "goong" else 4
+        query_limit = self.goong_discover_limit if settings.map_provider == "goong" else 4
         from app.services.place_pool import SEARCH_TERMS, activity_phrases, archetype_queries
         queries = archetype_queries(dna, limit=3)
         for phrase in activity_phrases(dna, limit=2):
@@ -630,6 +631,14 @@ class SerpApiPlaces:
                 queries.append(term)
             if len(queries) >= query_limit:
                 break
+        if query_limit >= 3:
+            non_food_tokens = ("bien", "tham quan", "du lich", "cong vien", "thien nhien", "cho", "hai dang")
+            if not any(any(tok in plain(q) for tok in non_food_tokens) for q in queries):
+                fallback_explore = "bãi biển" if any(t in tags for t in ("sea", "beach")) else "điểm du lịch nổi tiếng"
+                if len(queries) >= query_limit:
+                    queries[query_limit - 1] = fallback_explore
+                else:
+                    queries.append(fallback_explore)
         if not queries:
             queries = ["điểm du lịch nổi tiếng", "quán cà phê ăn uống nổi tiếng"]
 
