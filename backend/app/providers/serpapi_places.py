@@ -356,6 +356,10 @@ def _serpapi_row_to_place(
         return None
     if words(row.get("open_state")) in {"permanently closed", "da dong cua vinh vien", "dong cua vinh vien"}:
         return None
+    rating_val = number(row.get("rating"))
+    reviews_val = number(row.get("reviews")) or 0
+    if rating_val is not None and rating_val < 3.8 and reviews_val >= 15:
+        return None
     types = [t for t in ([row.get("type"), *(row.get("types") or [])]) if isinstance(t, str)]
     type_blob = plain(" ".join(types))
     title_norm = plain(title)
@@ -660,14 +664,24 @@ class SerpApiPlaces:
                 payload = await self.request(**params)
                 if isinstance(payload, dict) and payload.get("local_results"):
                     _DISCOVER_CACHE[cache_key] = payload
+            raw_rows = [r for r in (payload.get("local_results") or []) if isinstance(r, dict)]
+            raw_rows.sort(
+                key=lambda r: (
+                    (number(r.get("rating")) or 0.0) * math.log1p(max(0.0, number(r.get("reviews")) or 0.0)),
+                    number(r.get("rating")) or 0.0,
+                ),
+                reverse=True,
+            )
             found = []
-            for row in (payload.get("local_results") or [])[:self.per_query_limit]:
-                if isinstance(row, dict) and (place := _serpapi_row_to_place(
+            for row in raw_rows:
+                if place := _serpapi_row_to_place(
                     row, prefs, require_opening_hours=settings.require_opening_hours, prefix=settings.map_provider,
                     attribution=self.attribution, places_source=self.places_source, price_source=self.price_source,
-                )):
+                ):
                     self.matched_places[place.canonicalId] = row
                     found.append(place)
+                    if len(found) >= self.per_query_limit:
+                        break
             return found
 
         batches = await asyncio.gather(*(fetch_query(q) for q in queries), return_exceptions=True)

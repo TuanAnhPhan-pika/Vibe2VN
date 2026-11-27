@@ -460,3 +460,64 @@ async def test_serper_prioritizes_adventure_wishes_skips_redundant_photos_and_go
     found_fallback, _ = await pool.discover(prefs, dna, intent, origin, destination=Location(lat=10.34, lng=107.08))
     assert len(found_fallback) == 1
     assert goong_places.discover.await_count == 1
+
+
+def test_serpapi_filters_low_rated_places_and_ai_matching_clamps_duration(monkeypatch):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+    from app.providers.serpapi_places import _serpapi_row_to_place
+    from app.schemas import ExperienceDNA
+    from app.services import ai_matching
+
+    prefs = Preferences(origin="TP.HCM", region="Vũng Tàu", days=1, startAt=datetime(2026, 6, 1, 8, 0, tzinfo=VN))
+    low_rated_row = {
+        "place_id": "ChIJ_bad",
+        "title": "Quán Sóng Biển Hải Sản",
+        "type": "Seafood restaurant",
+        "address": "Vũng Tàu",
+        "gps_coordinates": {"latitude": 10.34, "longitude": 107.08},
+        "rating": 3.3,
+        "reviews": 133,
+    }
+    assert _serpapi_row_to_place(low_rated_row, prefs, require_opening_hours=False) is None
+
+    hill = Place(
+        canonicalId="goong:gmap_hill",
+        name="Đồi Con Heo",
+        category="tourism.attraction",
+        location=Location(lat=10.33, lng=107.08),
+        tags=["explore", "aesthetic"],
+        visitDurationMinutes=60,
+        sources=[],
+        dataStatus="live",
+    )
+    http = ProviderHTTP(Settings(demo_provider=False, groq_api_key="test-groq"))
+    fake_llm = json.dumps({
+        "items": [{
+            "id": "goong:gmap_hill",
+            "vibeScore": 85,
+            "dietaryOk": True,
+            "accessibilityOk": True,
+            "preferredTimeSlot": "sunset",
+            "activityWeight": 2,
+            "visitDurationMinutes": 180,
+            "venueKind": "attraction",
+            "mealRole": "none",
+            "touristRelevant": True,
+            "reason": "Ngắm hoàng hôn đẹp",
+        }]
+    })
+    monkeypatch.setattr(ai_matching, "request_groq_json", AsyncMock(return_value=fake_llm))
+    dna = ExperienceDNA(scenes=[], mood=[], activities=[], activityTags=[], aestheticTags=[], unknowns=[], confidence=0.5)
+
+    async def _run():
+        try:
+            return await ai_matching.semantic_match_places([hill], dna, prefs, http, set())
+        finally:
+            await http.close()
+
+    matched = asyncio.run(_run())
+    assert len(matched) == 1
+    assert matched[0].visitDurationMinutes <= 90
+    assert matched[0].activityWeight == 1

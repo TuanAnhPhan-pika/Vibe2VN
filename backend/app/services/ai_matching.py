@@ -235,13 +235,18 @@ async def semantic_match_places(
         if place.canonicalId not in locked and row.get("touristRelevant") is False:
             updated = updated.model_copy(update={"score": round(max(0.0, updated.score - 20.0), 2)})
         slot = row.get("preferredTimeSlot") or updated.preferredTimeSlot or "any"
-        weight = min(3, max(1, int(row.get("activityWeight") or updated.activityWeight or 1)))
+        base_weight = infer_activity_weight(updated)
+        base_dur = updated.visitDurationMinutes
         raw_dur = row.get("visitDurationMinutes")
-        duration_min = (
-            max(20, min(240, int(raw_dur)))
-            if updated.groupOffer is None and raw_dur is not None
-            else updated.visitDurationMinutes
-        )
+        if updated.groupOffer is None and raw_dur is not None:
+            parsed_dur = max(20, min(240, int(raw_dur)))
+            # Prevent LLM from inflating ordinary hills/markets/cafes into 3-hour half-day anchors.
+            max_allowed_dur = 240 if (base_weight >= 2 or base_dur >= 150) else max(base_dur + 30, 90)
+            duration_min = min(parsed_dur, max_allowed_dur)
+        else:
+            duration_min = base_dur
+        raw_weight = min(3, max(1, int(row.get("activityWeight") or updated.activityWeight or 1)))
+        weight = raw_weight if (base_weight >= 2 or duration_min >= 150) else 1
         ai_kind = row.get("venueKind") or updated.aiVenueKind
         meal_role = row.get("mealRole") or updated.mealRole
         matches = list(updated.activityMatches)

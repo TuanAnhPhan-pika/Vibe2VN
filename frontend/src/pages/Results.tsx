@@ -548,8 +548,8 @@ export function Results({
             const endPointLoc = day.endLeg ? plan.destinationPoint?.location : plan.originPoint?.location
             const milestones = dayIndex === 0 && !introActive ? (plan.bookingMilestones ?? []) : []
             const dayStays = (plan.staySuggestions ?? []).filter(s => s.nightDay == null || s.nightDay === day.day)
-            const showStayAfterDay = !introActive && dayStays.length > 0 && plan.days.length > 1 && (
-              dayIndex < plan.days.length - 1
+            const showStayAfterDay = !introActive && dayStays.length > 0 && (
+              dayIndex < plan.days.length - 1 || plan.preferences.tripEnd === 'destination'
             )
             let lastPeriod = ''
             return <section key={day.day} className="layla-day-section" aria-label={`Ngày ${day.day}`}>
