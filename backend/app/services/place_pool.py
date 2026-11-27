@@ -180,21 +180,13 @@ class PlaceDataPool:
             else:
                 results, serp_places = await geo_task, []
         elif self.settings.map_provider == "goong":
+            goong_task = self.places.discover(tags, prefs, dna=dna, destination=search_center)
             if self.settings.serp_configured and self.settings.goong_use_serp_enrich:
-                if self.settings.serp_provider == "serper":
-                    serp_places = await self.serpapi.discover(dna, tags, prefs, search_center)
-                    if serp_places:
-                        results = []
-                    else:
-                        # Automatic fallback to Goong Places if all Serper keys are exhausted or unavailable.
-                        results = await self.places.discover(tags, prefs, dna=dna, destination=search_center)
-                else:
-                    goong_task = self.places.discover(tags, prefs, dna=dna, destination=search_center)
-                    results, serp_places = await asyncio.gather(
-                        goong_task, self.serpapi.discover(dna, tags, prefs, search_center),
-                    )
+                results, serp_places = await asyncio.gather(
+                    goong_task, self.serpapi.discover(dna, tags, prefs, search_center),
+                )
             else:
-                results, serp_places = await self.places.discover(tags, prefs, dna=dna, destination=search_center), []
+                results, serp_places = await goong_task, []
         else:
             queries = experience_queries(tags, prefs.region, dna=dna)
             results = await asyncio.gather(*(self.places.search(q, prefs, search_center) for q in queries), return_exceptions=True)

@@ -224,7 +224,7 @@ export default function AdminConfig() {
                 title={`GOONG_USE_SERP_ENRICH (Bổ sung sao/giá ${config.serp_provider === 'serper' ? 'Serper' : 'SerpApi'} khi dùng Goong)`}
                 desc={
                   config.serp_provider === 'serper'
-                    ? 'FALSE: chạy thuần 100% Goong.io; TRUE: Serper tìm địa điểm (ảnh, sao, giờ, review) + Goong chỉ tính đường & bản đồ (tự fallback Goong nếu Serper lỗi).'
+                    ? 'FALSE: chạy thuần 100% Goong.io; TRUE: chạy song song Goong + Serper để gộp pool địa điểm lớn hơn (địa danh VN + ảnh, sao, giờ, review Google Maps).'
                     : 'FALSE: chạy thuần 100% Goong.io (không gọi SerpApi); TRUE: gọi thêm SerpApi để lấy ảnh, rating, review & giá/người.'
                 }
               >

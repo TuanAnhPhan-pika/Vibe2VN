@@ -97,7 +97,7 @@ class SerperPlaces(SerpApiPlaces):
     price_source = PRICE_SOURCE
     supports_photo_album = False
     goong_discover_limit = 5
-    per_query_limit = 6
+    per_query_limit = 10
     review_limit = 3
 
     def _has_key(self, settings) -> bool:

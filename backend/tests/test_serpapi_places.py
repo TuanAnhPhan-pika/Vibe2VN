@@ -441,9 +441,18 @@ async def test_serper_prioritizes_adventure_wishes_skips_redundant_photos_and_go
     assert await serper.photos([already_has_photo], "Vũng Tàu") is True
     assert serper.find_listing.await_count == 0
 
-    # PlaceDataPool in Goong + Serper mode skips goong.discover when Serper succeeds
+    # PlaceDataPool in Goong + Serper mode merges BOTH goong.discover and serper.discover in parallel
+    goong_landmark = Place(
+        canonicalId="goong:landmark_1",
+        name="Ngọn Hải Đăng Vũng Tàu",
+        category="tourist_attraction",
+        location=Location(lat=10.336, lng=107.077),
+        tags=["explore"],
+        sources=[],
+        dataStatus="live",
+    )
     goong_places = MagicMock()
-    goong_places.discover = AsyncMock(return_value=[[already_has_photo]])
+    goong_places.discover = AsyncMock(return_value=[[goong_landmark]])
     goong_places.register_external = MagicMock()
     serper_mock = MagicMock()
     serper_mock.discover = AsyncMock(return_value=[already_has_photo])
@@ -452,14 +461,9 @@ async def test_serper_prioritizes_adventure_wishes_skips_redundant_photos_and_go
     intent = TripIntent(must_visit=[], avoid=[], soft_tags=["cafe"])
 
     found, _ = await pool.discover(prefs, dna, intent, origin, destination=Location(lat=10.34, lng=107.08))
-    assert len(found) == 1
-    assert goong_places.discover.await_count == 0
-
-    # And automatically falls back to goong.discover when Serper returns empty
-    serper_mock.discover = AsyncMock(return_value=[])
-    found_fallback, _ = await pool.discover(prefs, dna, intent, origin, destination=Location(lat=10.34, lng=107.08))
-    assert len(found_fallback) == 1
+    assert {p.canonicalId for p in found} == {"goong:landmark_1", "goong:gmap_ChIJ1"}
     assert goong_places.discover.await_count == 1
+    assert serper_mock.discover.await_count == 1
 
 
 def test_serpapi_filters_low_rated_places_and_ai_matching_clamps_duration(monkeypatch):
