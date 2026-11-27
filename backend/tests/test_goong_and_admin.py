@@ -122,6 +122,7 @@ async def test_goong_places_and_routes_build_motorcycle_leg():
 
 
 def test_admin_config_endpoint_returns_flags_without_secret_values(monkeypatch, tmp_path):
+    monkeypatch.setattr("app.main.settings.admin_secret", "")
     monkeypatch.setattr("app.main.FilePath", lambda _: tmp_path / "app" / "main.py")
     client = TestClient(app)
     res = client.get("/api/admin/config")
@@ -704,9 +705,10 @@ async def test_chat_llm_guardrails_fast_path_and_admin_toggle(monkeypatch):
     assert r_partial["nextField"] == "travelMode"
     assert "đầy đủ thông tin" not in r_partial["reply"].lower()
     assert "phương tiện" in r_partial["reply"].lower()
-    assert r_partial["suggestions"] == ["Ô tô", "Xe máy", "Đi bộ"]
+    assert r_partial["suggestions"] == ["Ô tô", "Xe máy", "Bỏ qua"]
 
     # 6. Admin config allows switching chat_provider
+    monkeypatch.setattr("app.main.settings.admin_secret", "")
     client = TestClient(app)
     res_get = client.get("/api/admin/config")
     assert res_get.status_code == 200

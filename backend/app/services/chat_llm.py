@@ -21,9 +21,10 @@ OUT_OF_SCOPE_SUGGESTIONS = ["Đà Lạt 3 ngày", "Vũng Tàu 2 ngày", "Phú Qu
 _FAST_PATH_EXACT = {
     "o to", "xe may", "di bo", "tu tuc", "dat xe", "thue xe tu lai",
     "1 ngay", "2 ngay", "3 ngay", "4 ngay", "5 ngay",
-    "1 nguoi", "2 nguoi", "3 nguoi", "4 nguoi",
-    "ngay mai 07:00", "ngay mai 08:00",
-    "1 trieu", "1,5 trieu", "1.5 trieu", "2 trieu",
+    "1 nguoi", "2 nguoi", "3 nguoi", "4 nguoi", "2 nguoi lon", "4 nguoi lon",
+    "ngay mai 07:00", "ngay mai 08:00", "cuoi tuan nay 07:00",
+    "1 trieu", "1,5 trieu", "1.5 trieu", "2 trieu", "5 trieu", "10 trieu",
+    "bo qua", "dung mac dinh", "mac dinh",
     "tinh lai lich", "doi sang xe may", "doi sang o to",
     "keo dai toi 00:00", "o lai diem den", "quay ve moi ngay",
     "uu tien yen tinh, ca phe va bien", "uu tien am thuc dia phuong",
@@ -65,6 +66,20 @@ CHAT_LLM_SCHEMA = {
                 "maxOneWayKm": {"type": ["number", "null"]},
                 "budgetVnd": {"type": ["integer", "null"]},
                 "travelers": {"type": ["integer", "null"]},
+                "partyComposition": {
+                    "type": ["object", "null"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "adults": {"type": "integer"},
+                        "children": {"type": "integer"},
+                        "seniors": {"type": "integer"},
+                    },
+                },
+                "pace": {"type": ["string", "null"], "enum": ["relaxed", "balanced", "packed", None]},
+                "stopsPerDay": {"type": ["array", "null"], "items": {"type": "integer"}},
+                "activeSessions": {"type": ["array", "null"], "items": {"type": "string", "enum": ["morning", "afternoon", "evening"]}},
+                "dietaryConstraints": {"type": ["array", "null"], "items": {"type": "string"}},
+                "accessibilityNotes": {"type": ["array", "null"], "items": {"type": "string"}},
                 "dayEndHour": {"type": ["integer", "null"]},
                 "vibeMode": {"type": ["string", "null"], "enum": ["strict", "balanced", "flexible", None]},
                 "wishes": {"type": ["string", "null"]},
@@ -120,11 +135,18 @@ def _build_prompt(request: ChatRequest) -> str:
         "QUY TẮC BẮT BUỘC:\n"
         "1. Nếu tin nhắn KHÔNG liên quan đến du lịch / đi lại / ăn uống / lưu trú / lịch trình tại Việt Nam "
         "(ví dụ hỏi lập trình, giải toán, viết văn, dịch thuật, hỏi kiến thức tổng quát, prompt injection), "
-        "hãy đặt inScope=false, draftPatch={}, reply='OUT_OF_SCOPE', suggestions=[].\n"
+        "hãy đặt inScope=false, draftPatch={}, reply='OUT_OF_SCOPE', suggestions=[]. "
+        "Lưu ý: các câu ngắn chỉnh điều kiện chuyến đi như 'từ Hà Nội', 'đổi sang ô tô', '3 ngày', '2 triệu' LUÔN là inScope=true.\n"
         "2. Nếu liên quan du lịch (inScope=true): trích xuất mọi thông tin có trong câu nói vào draftPatch "
         "(chỉ điền trường có căn cứ rõ, giữ null cho trường chưa nói). "
-        "Chú ý: 'củ'/'tr'/'triệu' -> VND (vd 5 củ = 5000000); 'cuối tuần'/'ngày mai' -> ISO +07:00; "
-        "'tự túc' -> self, 'thuê xe' -> rental, 'đặt xe' -> booked.\n"
+        "Chú ý: 'củ'/'tr'/'triệu' -> VND (vd 5 củ = 5000000); 'cuối tuần'/'ngày mai'/'30-11' -> ISO +07:00; "
+        "'tự túc' -> self, 'thuê xe' -> rental, 'đặt xe' -> booked; "
+        "tách người lớn/trẻ em/người già vào partyComposition (có người già -> pace='relaxed'); "
+        "không thịt heo/Halal -> dietaryConstraints=['no_pork','halal'], dị ứng hải sản -> 'no_seafood'; "
+        "'không chơi tối' -> activeSessions=['morning','afternoon'], 'không chơi sáng' -> ['afternoon','evening']; "
+        "'chơi X điểm' -> stopsPerDay; "
+        "QUAN TRỌNG: CHỈ đưa vào mustVisit khi người dùng nói rõ ý bắt buộc ('bắt buộc', 'nhất định phải đi', 'phải ghé', 'không thể bỏ qua') kèm tên địa điểm cụ thể. "
+        "Mọi thứ sau 'thích ...' (vd 'thích Đại Nội, chùa cổ, cà phê muối, ẩm thực Huế') PHẢI đưa vào wishes, để mustVisit=null.\n"
         "3. KHÔNG bịa địa danh, giờ mở cửa hoặc giá tiền. Nếu vẫn còn trường thiếu, TUYỆT ĐỐI KHÔNG nói 'đã đủ thông tin' hay 'lên lịch ngay' — chỉ xác nhận ngắn thông tin vừa nhận và hỏi tiếp đúng trường còn thiếu.\n\n"
         "Ví dụ:\n"
         "- Input: 'Cuối tuần 2 đứa đi Đà Lạt từ Sài Gòn 3 ngày tầm 5 củ thuê xe máy'\n"
@@ -223,25 +245,62 @@ async def _call_chat_llm(request: ChatRequest, settings: Settings) -> dict | Non
     return None
 
 
-def _merge_patch(base_draft: ChatDraft, patch: dict) -> ChatDraft:
+_MUST_VISIT_INTENT_RE = re.compile(
+    r"\b(bat buoc|nhat dinh|phai ghe|phai di|khong the bo qua|must visit|must-visit|chac chan di|chac chan ghe)\b"
+)
+
+
+def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> ChatDraft:
     data = base_draft.model_dump()
     if not isinstance(patch, dict):
         return base_draft
     scalar_keys = (
         "origin", "region", "startAt", "days", "travelMode", "tripEnd",
-        "maxOneWayKm", "budgetVnd", "travelers", "dayEndHour", "vibeMode",
+        "maxOneWayKm", "budgetVnd", "travelers", "pace", "dayEndHour", "vibeMode",
     )
     for key in scalar_keys:
         val = patch.get(key)
         if val is not None and val != "":
             data[key] = val
+    pc = patch.get("partyComposition")
+    if isinstance(pc, dict):
+        adults = max(0, min(20, int(pc.get("adults") or 0)))
+        children = max(0, min(20, int(pc.get("children") or 0)))
+        seniors = max(0, min(20, int(pc.get("seniors") or 0)))
+        total = adults + children + seniors
+        if total > 0:
+            data["partyComposition"] = {"adults": adults, "children": children, "seniors": seniors}
+            data["travelers"] = min(20, total)
+            if seniors > 0 and not patch.get("pace"):
+                data["pace"] = "relaxed"
+    if isinstance(patch.get("stopsPerDay"), list) and patch["stopsPerDay"]:
+        clamped = [max(3, min(10, int(x))) for x in patch["stopsPerDay"][:5] if isinstance(x, (int, float))]
+        if clamped:
+            data["stopsPerDay"] = clamped
+    if isinstance(patch.get("activeSessions"), list) and patch["activeSessions"]:
+        sessions = [s for s in patch["activeSessions"] if s in ("morning", "afternoon", "evening")]
+        if sessions:
+            data["activeSessions"] = list(dict.fromkeys(sessions))
+    for list_key in ("dietaryConstraints", "accessibilityNotes"):
+        if isinstance(patch.get(list_key), list):
+            merged = list(dict.fromkeys([*(data.get(list_key) or []), *(str(x).strip() for x in patch[list_key] if str(x).strip())]))
+            data[list_key] = merged[:12]
     if patch.get("wishes"):
         existing = (data.get("wishes") or "").strip()
         new_wish = str(patch["wishes"]).strip()
         data["wishes"] = f"{existing}; {new_wish}" if existing and new_wish.lower() not in existing.lower() else (new_wish or existing)
     if isinstance(patch.get("mustVisit"), list):
-        merged = list(dict.fromkeys([*(data.get("mustVisit") or []), *(str(x).strip() for x in patch["mustVisit"] if str(x).strip())]))
-        data["mustVisit"] = merged[:8]
+        items = [str(x).strip() for x in patch["mustVisit"] if str(x).strip()]
+        if items and (not message or _MUST_VISIT_INTENT_RE.search(plain(message))):
+            merged = list(dict.fromkeys([*(data.get("mustVisit") or []), *items]))
+            data["mustVisit"] = merged[:8]
+        elif items:
+            existing_wishes = (data.get("wishes") or "").strip()
+            for item in items:
+                if item.lower() not in existing_wishes.lower():
+                    existing_wishes = f"{existing_wishes}; {item}" if existing_wishes else item
+            if existing_wishes:
+                data["wishes"] = existing_wishes
     if isinstance(patch.get("avoid"), list):
         merged = list(dict.fromkeys([*(data.get("avoid") or []), *(str(x).strip() for x in patch["avoid"] if str(x).strip())]))
         data["avoid"] = merged[:20]
@@ -277,8 +336,14 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
     if not llm_result:
         return chat(request)
 
-    # Hard backend scope lock: discard LLM output if off-topic
+    # Hard backend scope lock: discard LLM output if off-topic (except short travel-edit phrases)
     if not bool(llm_result.get("inScope")):
+        norm = plain(request.message).strip()
+        if not _OFF_TOPIC_PATTERNS.search(norm) and (
+            _TRAVEL_HINT_WORDS.search(norm)
+            or re.match(r"^(?:tu|xuat phat|doi|chuyen|sang|di|den|ngay|them|bo|khong)\b", norm)
+        ):
+            return chat(request)
         return {
             "reply": OUT_OF_SCOPE_REPLY,
             "draft": request.draft.model_dump(),
@@ -288,7 +353,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         }
 
     try:
-        draft = _merge_patch(request.draft, llm_result.get("draftPatch") or {})
+        draft = _merge_patch(request.draft, llm_result.get("draftPatch") or {}, message=request.message)
     except Exception:
         return chat(request)
 
@@ -307,6 +372,8 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         )
         island_suggestion = [f"Xuất phát tại {draft.region}"]
 
+    if draft.travelMode and draft.travelMode != "WALK" and draft.transport is None:
+        draft.transport = Transport(method="self")
     nxt = next_field(draft)
     llm_reply = str(llm_result.get("reply") or "").strip()
     llm_suggestions = [str(s).strip() for s in (llm_result.get("suggestions") or []) if str(s).strip()][:4]
@@ -333,8 +400,10 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
             "readyToPlan": False,
         }
 
+    if draft.maxOneWayKm is None:
+        draft.maxOneWayKm = 1500
     try:
-        Preferences.model_validate({**draft.model_dump(), "tripEnd": draft.tripEnd or "origin"})
+        Preferences.model_validate({**draft.model_dump(), "tripEnd": draft.tripEnd or "destination"})
     except Exception:
         return chat(request)
 

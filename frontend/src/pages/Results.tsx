@@ -531,8 +531,9 @@ export function Results({
             const dayIndex = plan.days.findIndex(d => d.day === day.day)
             const dayOffset = visibleDays.slice(0, visibleDays.findIndex(d => d.day === day.day)).reduce((sum, d) => sum + d.stops.length, 0)
             if (introActive && dayOffset >= revealedCount) return null
-            const dayTravelMins = day.stops.reduce((acc, s) => acc + Math.ceil((s.leg.durationSeconds ?? 0) / 60), 0)
-              + Math.ceil(((day.endLeg ?? day.returnLeg)?.durationSeconds ?? 0) / 60)
+            const dayTravelSecs = day.stops.reduce((acc, s) => acc + (s.leg.durationSeconds ?? 0), 0)
+              + ((day.endLeg ?? day.returnLeg)?.durationSeconds ?? 0)
+            const dayTravelMins = Math.round(dayTravelSecs / 60)
             const dayDistKm = (day.stops.reduce((acc, s) => acc + (s.leg.distanceMeters ?? 0), 0)
               + ((day.endLeg ?? day.returnLeg)?.distanceMeters ?? 0)) / 1000
             const dayStartClock = day.stops[0] ? clock(day.stops[0].leg.departureTime) : ''
@@ -543,8 +544,8 @@ export function Results({
             const endPointLoc = day.endLeg ? plan.destinationPoint?.location : plan.originPoint?.location
             const milestones = dayIndex === 0 && !introActive ? (plan.bookingMilestones ?? []) : []
             const dayStays = (plan.staySuggestions ?? []).filter(s => s.nightDay == null || s.nightDay === day.day)
-            const showStayAfterDay = !introActive && dayStays.length > 0 && (
-              dayIndex < plan.days.length - 1 || plan.preferences.tripEnd === 'destination'
+            const showStayAfterDay = !introActive && dayStays.length > 0 && plan.days.length > 1 && (
+              dayIndex < plan.days.length - 1
             )
             let lastPeriod = ''
             return <section key={day.day} className="layla-day-section" aria-label={`Ngày ${day.day}`}>
@@ -607,8 +608,19 @@ export function Results({
                   )
                 )
 
+                const gapMins = index > 0
+                  ? Math.round((new Date(stop.leg.departureTime).getTime() - new Date(day.stops[index - 1].departAt).getTime()) / 60000)
+                  : 0
+
                 return <div key={stop.place.canonicalId} id={`stop-card-seq-${seqIndex + 1}`}
                   className={`stop-block${isNewlyRevealed ? ' stop-reveal-enter' : ''}`}>
+                  {gapMins >= 120 && <div className="layla-rest-note">
+                    <span className="layla-rest-icon"><BedDouble size={14} /></span>
+                    <div>
+                      <strong>Check-in / Nghỉ ngơi tại khách sạn</strong>
+                      <span>{clock(day.stops[index - 1].departAt)} – {clock(stop.leg.departureTime)}</span>
+                    </div>
+                  </div>}
                   {showPeriod && <div className={`period-pill ${period.tone}`}><PeriodIcon tone={period.tone} /><span>{period.label}</span></div>}
                   <TravelLegConnector leg={stop.leg} arriveAt={stop.arriveAt} label={legLabel} fromLoc={prevLoc} toLoc={stop.place.location} />
                   <div className="layla-stop-row">
@@ -629,7 +641,9 @@ export function Results({
                             <h4>{stop.place.groupOffer ? groups[stop.place.groupOffer.groupIndex]?.title || stop.place.name : stop.place.name}</h4>
                             {stop.locked && <LockKeyhole size={14} aria-label="Điểm bắt buộc" />}
                           </div>
-                          <span className="stop-duration">{stop.visitDurationMinutes} phút</span>
+                          <span className="stop-duration">
+                            {stop.visitDurationMinutes} phút{(stop.place.activityWeight ?? 1) >= 2 ? ' · Điểm lớn' : ''}
+                          </span>
                         </div>
                         <p className="stop-address"><MapPin size={13} />{placeAddress(stop.place) || plan.preferences.region}</p>
                         <p className="stop-activity-hint">{activityLine}</p>
@@ -679,6 +693,33 @@ export function Results({
                 fromLoc={day.stops.at(-1)?.place.location}
                 toLoc={endPointLoc}
               />}
+
+              {!introActive && day.stops.length > 0 && !showStayAfterDay && (() => {
+                const [endH, endM] = dayEndClock.split(':').map(Number)
+                const endTotalMins = Number.isFinite(endH) && Number.isFinite(endM) ? endH * 60 + endM : 0
+                const dayEndLimitHour = plan.preferences.dayEndHour ?? 22
+                const remainingMins = endH < 5 ? 0 : (dayEndLimitHour * 60) - endTotalMins
+                if (remainingMins >= 120) {
+                  const targetClock = `${String(dayEndLimitHour).padStart(2, '0')}:00`
+                  return <div className="layla-rest-note">
+                    <span className="layla-rest-icon"><BedDouble size={14} /></span>
+                    <div>
+                      <strong>Check-in / Nghỉ ngơi tại khách sạn</strong>
+                      <span>{dayEndClock} – {targetClock}</span>
+                    </div>
+                  </div>
+                }
+                if (endH >= 18 || endH < 5) {
+                  return <div className="layla-rest-note">
+                    <span className="layla-rest-icon"><BedDouble size={14} /></span>
+                    <div>
+                      <strong>Nghỉ ngơi tại khách sạn</strong>
+                      <span>Từ {dayEndClock}</span>
+                    </div>
+                  </div>
+                }
+                return null
+              })()}
 
               {showStayAfterDay && <div className="layla-stay-section" aria-label="Gợi ý lưu trú">
                 <div className="layla-stay-head">

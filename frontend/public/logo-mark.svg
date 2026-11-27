@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="240 225 765 600" fill="none" role="img" aria-label="Vibe2VN">
+<defs>
+ <linearGradient id="sky" x1="470" y1="250" x2="785" y2="480" gradientUnits="userSpaceOnUse"><stop stop-color="#12d9bb"/><stop offset=".55" stop-color="#00b7ae"/><stop offset="1" stop-color="#3acbb0"/></linearGradient>
+ <linearGradient id="mount" x1="620" y1="410" x2="620" y2="725" gradientUnits="userSpaceOnUse"><stop stop-color="#087e89"/><stop offset="1" stop-color="#062e49"/></linearGradient>
+ <linearGradient id="left" x1="310" y1="380" x2="620" y2="812" gradientUnits="userSpaceOnUse"><stop stop-color="#006580"/><stop offset=".45" stop-color="#00b4a7"/><stop offset="1" stop-color="#08364f"/></linearGradient>
+ <linearGradient id="right" x1="970" y1="385" x2="620" y2="812" gradientUnits="userSpaceOnUse"><stop stop-color="#00647c"/><stop offset=".48" stop-color="#16c7ad"/><stop offset="1" stop-color="#06354d"/></linearGradient>
+ <linearGradient id="light" x1="0" y1="0" x2="0.8" y2="1"><stop stop-color="#7de5d5"/><stop offset="1" stop-color="#04c5b0"/></linearGradient>
+ <linearGradient id="fold" x1="620" y1="800" x2="620" y2="420" gradientUnits="userSpaceOnUse"><stop stop-color="#00cbb3"/><stop offset=".55" stop-color="#005775"/><stop offset="1" stop-color="#79e8d8"/></linearGradient>
+ <clipPath id="pin"><path d="M622 722 C587 663 442 514 442 409 A173 173 0 0 1 788 409 C788 518 659 659 622 722Z"/></clipPath>
+</defs>
+<!-- outer lotus petals -->
+<path d="M269 580 Q320 546 367 573 C395 661 453 730 531 765 C421 741 343 710 302 628 Q285 598 269 580Z" fill="url(#light)"/>
+<path d="M269 580 Q320 546 367 573 Q380 618 405 650 Q320 645 269 580Z" fill="#9aeee0" opacity=".45"/>
+<path d="M978 580 Q927 546 879 573 C850 661 793 730 714 765 C824 741 902 710 944 628 Q961 598 978 580Z" fill="url(#light)"/>
+<path d="M978 580 Q927 546 879 573 Q866 618 841 650 Q926 645 978 580Z" fill="#9aeee0" opacity=".45"/>
+<!-- main V petals -->
+<path d="M252 390 C358 354 412 403 468 528 C513 628 570 704 622 779 C674 704 731 628 776 528 C832 403 886 354 994 390 C918 424 893 551 842 635 C783 733 690 767 622 813 C554 767 461 733 402 635 C351 551 326 424 252 390Z" fill="url(#left)"/>
+<path d="M622 813 C690 767 783 733 842 635 C893 551 918 424 994 390 C886 354 832 403 776 528 C731 628 674 704 622 779Z" fill="url(#right)"/>
+<path d="M252 390 C357 352 414 406 468 528 C440 478 382 381 252 390Z" fill="#63dfca"/>
+<path d="M994 390 C889 352 832 406 776 528 C804 478 862 381 994 390Z" fill="#63dfca"/>
+<path d="M468 528 C478 641 511 693 622 813 L622 779 C570 704 513 628 468 528Z" fill="url(#fold)"/>
+<path d="M776 528 C766 641 733 693 622 813 L622 779 C674 704 731 628 776 528Z" fill="url(#fold)"/>
+<!-- map pin landscape -->
+<g clip-path="url(#pin)">
+<path d="M430 230H805V735H430Z" fill="url(#sky)"/>
+<path d="M430 472 Q480 449 520 419 Q534 407 549 420 L584 450 Q606 470 625 454 Q640 442 656 455 Q690 475 725 473 L805 448 V740 H430Z" fill="url(#mount)"/>
+<path d="M430 514 Q477 482 503 478 Q520 473 546 492 Q580 518 615 509 Q650 496 681 513 Q724 527 805 492 V740 H430Z" fill="#075d73"/>
+<path d="M430 545 Q500 528 549 559 Q587 581 636 544 Q675 512 704 516 Q728 518 754 541 L805 555 V740 H430Z" fill="url(#mount)"/>
+<path d="M641 587 C551 581 504 566 537 531 C578 487 703 469 793 420" stroke="white" stroke-width="24" stroke-linecap="round"/>
+<circle cx="641" cy="587" r="22" fill="white"/><circle cx="641" cy="587" r="12" fill="#009f9f"/>
+</g>
+<!-- travel path extension and play button -->
+<path d="M790 361 C866 379 864 414 797 449 C757 470 713 480 671 493 C736 466 814 433 827 398 Q835 379 790 361Z" fill="#00a99e"/>
+<path d="M590 322 Q596 315 605 321 L673 361 Q684 370 674 380 L605 421 Q586 431 586 410 V333 Q586 326 590 322Z" fill="white"/>
+<path d="M827 294 A26 26 0 0 1 853 320 C853 334 837 351 827 364 C817 351 801 334 801 320 A26 26 0 0 1 827 294Z M827 307 A12 12 0 1 0 827 331 A12 12 0 1 0 827 307Z" fill="#073b51" fill-rule="evenodd"/>
+</svg>

@@ -4,6 +4,7 @@ from collections import Counter
 
 from app.domain.experience import (
     activity_kind,
+    brand_key,
     classify_activity_profile,
     classify_place_profile,
     hierarchical_similarity,
@@ -60,6 +61,13 @@ def budget_candidates(candidates, prefs, locked):
     return valid, rejected
 
 
+def _is_breakfast_candidate(place: Place) -> bool:
+    return bool(
+        re.search(r"\b(phở|bún|cháo|xôi|bánh mì|bánh căn|bánh ướt|bánh cuốn|bánh canh|hủ tiếu|mì quảng|điểm tâm|ăn sáng|lòng gà|bánh bèo)\b", place.name.lower())
+        or re.search(r"\b(pho|bun|chao|xoi|banh mi|banh can|banh uot|banh cuon|banh canh|hu tieu|mi quang|diem tam|an sang|long ga|banh beo)\b", plain(place.name))
+    )
+
+
 def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
     if limit is None:
         return ranked
@@ -82,8 +90,12 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
             counts[kind] += 1
             cluster_counts[cluster] += 1
             address = plain(place.address).strip()
-            key = (plain(place.name).strip(), address, round(place.location.lat, 4), round(place.location.lng, 4))
-            unique.setdefault(key if address else place.canonicalId, place)
+            bkey = brand_key(place.name) if place.dataStatus != "fixture" else ""
+            if len(bkey) >= 6:
+                key = ("brand", bkey)
+            else:
+                key = (plain(place.name).strip(), address, round(place.location.lat, 4), round(place.location.lng, 4)) if address else place.canonicalId
+            unique.setdefault(key, place)
         optional = list(unique.values())
         optional.sort(key=lambda place: (not place.openWindows if prefer_known_hours else False, not place.activityMatches, groups[place.canonicalId], -place.score))
     if dna is None:
@@ -129,7 +141,7 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
             remaining.remove(match)
     result = required + (coverage + remaining)[:max(0, limit - len(required))]
     if len(result) > 4:
-        max_markets = max(2, int(limit * 0.35))
+        max_markets = max(1, min(2, int(limit * 0.15)))
         market_count = 0
         diversified = []
         deferred = []
@@ -144,7 +156,7 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
             else:
                 diversified.append(place)
         if len(diversified) < len(result):
-            extra_non_market = [p for p in remaining if p not in result and venue_kind(p) not in {"market", "shopping"}]
+            extra_non_market = [p for p in remaining if p not in diversified and venue_kind(p) not in {"market", "shopping"}]
             for p in extra_non_market:
                 if len(diversified) >= len(result):
                     break
@@ -153,6 +165,23 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
                 if len(diversified) >= len(result):
                     break
                 diversified.append(p)
+        available_meals = [p for p in (coverage + remaining) if venue_kind(p) in {"restaurant", "seafood"}]
+        target_meals = min(len(available_meals), max(4, limit // 4))
+        breakfast_pool = [p for p in available_meals if _is_breakfast_candidate(p) and p not in diversified]
+        other_meals_pool = [p for p in available_meals if p not in diversified and p not in breakfast_pool]
+        needed_breakfast = max(0, min(len(breakfast_pool), 2 - sum(1 for p in diversified if _is_breakfast_candidate(p) and venue_kind(p) in {"restaurant", "seafood"})))
+        needed_total = max(0, target_meals - sum(1 for p in diversified if venue_kind(p) in {"restaurant", "seafood"}))
+        inject_meals = (breakfast_pool[:needed_breakfast] + other_meals_pool)[:max(needed_breakfast, needed_total)]
+        if inject_meals:
+            swap_candidates = [
+                i for i in range(len(diversified) - 1, -1, -1)
+                if diversified[i].canonicalId not in locked
+                and venue_kind(diversified[i]) not in {"restaurant", "seafood"}
+            ]
+            # Prefer replacing shopping/market items first, then tail items
+            swap_candidates.sort(key=lambda idx: (0 if venue_kind(diversified[idx]) in {"market", "shopping"} else 1, -idx))
+            for meal, idx in zip(inject_meals, swap_candidates):
+                diversified[idx] = meal
         return diversified
     return result
 
@@ -205,10 +234,13 @@ def _strict_package_group_indices(dna: ExperienceDNA) -> set[int]:
 
 def estimate_visit_duration_minutes(place: Place) -> int:
     """Estimate realistic visit duration across 6 tiers from quick check-in (25m) to half-day anchors (240m)."""
+    name_lower = place.name.lower()
     text = plain(f"{place.name} {place.category}")
     tags = set(place.tags)
     reviews = place.ratingCount or 0
-    if re.search(r"\b(vinwonders|sun world|ba na|fansipan|safari|water park|cong vien nuoc|hon |dao |cu lao)\b", text):
+    if re.search(r"\b(vinwonders|sun world|ba na|fansipan|safari|water park|cong vien nuoc|cu lao)\b", text) or re.search(
+        r"\b(hòn\s+\w+|đảo\s+\w+)\b", name_lower
+    ):
         return 240
     if re.search(r"\b(cho noi|con son|vuon quoc gia|khu du lich sinh thai|khu sinh thai|trang an|tam coc|du thuyen)\b", text):
         return 180
@@ -220,7 +252,9 @@ def estimate_visit_duration_minutes(place: Place) -> int:
         return 75
     if "cafe" in tags or venue_kind(place) == "cafe":
         return 45
-    if re.search(r"\b(cau di bo|cau tinh yeu|cau rong|quang truong|tuong dai|cot co|cong troi|cong chao|ben ninh kieu|viewpoint|check in|checkin|diem ngam canh)\b", text):
+    if re.search(r"\b(tuong dai|cong truong|cau di bo|cau tinh yeu|cau rong|quang truong|cot co|cong troi|cong chao|ben ninh kieu|viewpoint|check in|checkin|diem ngam canh)\b", text) or re.search(
+        r"\b(tượng\s|tượng đài|công trường)\b", name_lower
+    ):
         return 25
     if venue_kind(place) in {"market", "shopping"}:
         return 40

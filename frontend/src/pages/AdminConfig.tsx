@@ -125,8 +125,8 @@ export default function AdminConfig() {
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <a href="http://127.0.0.1:5173/" target="_blank" rel="noreferrer" style={{ padding: '8px 14px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', textDecoration: 'none', fontSize: 13, fontWeight: 500 }}>
-              Mở Chatbot (5173)
+            <a href="/" style={{ padding: '8px 14px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', textDecoration: 'none', fontSize: 13, fontWeight: 500 }}>
+              Mở Chatbot
             </a>
             <button type="button" onClick={() => void loadAll()} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer', fontSize: 13, fontWeight: 500 }}>
               <RefreshCw size={14} /> Làm mới

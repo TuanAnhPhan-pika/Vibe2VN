@@ -1,16 +1,41 @@
 import { useEffect, useRef, useState } from 'react'
-import { CircleHelp, FileVideo, Link2, MapPin, Paperclip, Plus, Send, Settings2, Upload, X, Compass, CalendarDays, Car, Wallet, Users, Route, LoaderCircle, RefreshCw, Download, History } from 'lucide-react'
+import { CircleHelp, FileVideo, Link2, MapPin, Paperclip, Plus, Send, Settings2, Upload, X, Compass, CalendarDays, Car, Wallet, Users, LoaderCircle, RefreshCw, Download, History } from 'lucide-react'
 import type { Draft, Message, Plan, Preferences as PreferenceValues, Providers, ChatField, ReplanAction } from '../types'
 import { api, ApiError } from '../api/client'
-import { emptyDraft, sampleDraft, ready, nextDraftField, modeName, transportName, date, money, km, maxRoadKm, formatEndHour, vibeModeName } from '../state'
+import { emptyDraft, sampleDraft, ready, nextDraftField, modeName, transportName, date, money, km, maxRoadKm } from '../state'
 import { Preferences } from '../components/Preferences'
 import { Modal } from '../components/Modal'
+import { StartupSplash } from '../components/StartupSplash'
 import { Results } from './Results'
 import { useTripDistance } from '../useTripDistance'
 
+type SocialPlatform = 'YouTube' | 'TikTok' | 'Instagram' | 'Facebook' | 'MP4/Video'
+
+function detectVideoPlatform(rawUrl: string): { platform: SocialPlatform; badgeClass: string; host: string; note: string } | null {
+  if (!rawUrl) return null
+  try {
+    const u = new URL(rawUrl)
+    const host = u.hostname.toLowerCase().replace(/^www\./, '')
+    if (host === 'youtu.be' || host.endsWith('youtube.com') || host.endsWith('youtube-nocookie.com')) {
+      return { platform: 'YouTube', badgeClass: 'yt', host, note: 'Gemini phân tích trực tiếp hình ảnh & âm thanh từ YouTube.' }
+    }
+    if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
+      return { platform: 'TikTok', badgeClass: 'tt', host, note: 'Tự đọc metadata công khai (oEmbed) hoặc tải tệp MP4 lên để AI xem từng khung hình.' }
+    }
+    if (host === 'instagram.com' || host.endsWith('.instagram.com') || host === 'instagr.am') {
+      return { platform: 'Instagram', badgeClass: 'ig', host, note: 'Cần connector cấp quyền hoặc tải tệp video MP4/MOV lên trực tiếp.' }
+    }
+    if (host === 'facebook.com' || host.endsWith('.facebook.com') || host === 'fb.watch' || host === 'fb.com') {
+      return { platform: 'Facebook', badgeClass: 'fb', host, note: 'Cần connector cấp quyền hoặc tải tệp video MP4/MOV lên trực tiếp.' }
+    }
+    return { platform: 'MP4/Video', badgeClass: 'direct', host, note: 'Link HTTPS trực tiếp tới MP4, MOV hoặc WebM.' }
+  } catch {
+    return null
+  }
+}
+
 const initialMessages = (): Message[] => [
-  { id: crypto.randomUUID(), role: 'assistant', text: 'Mình sẽ cùng bạn biến cảm hứng từ video thành một chuyến đi có thể thực hiện.' },
-  { id: crypto.randomUUID(), role: 'assistant', text: 'Bạn gửi video, rồi cho mình biết: bạn sẽ xuất phát từ đâu?' },
+  { id: crypto.randomUUID(), role: 'assistant', text: 'Chào bạn! Sắp tới bạn muốn đi đâu, mấy ngày và đi cùng ai? Hãy mô tả theo ý của bạn hoặc gửi video truyền cảm hứng du lịch cho bạn nhé.' },
 ]
 
 type PlaceChoice = { id: string; name: string; address?: string }
@@ -131,6 +156,7 @@ export default function TripWizard() {
   const [field, setField] = useState<ChatField>('origin')
   const [suggestions, setSuggestions] = useState(['TP.HCM', 'Hà Nội', 'Đà Nẵng'])
   const [input, setInput] = useState('')
+  const chatInputRef = useRef<HTMLTextAreaElement>(null)
   const [video, setVideo] = useState<File | null>(null)
   const [plannedVideo, setPlannedVideo] = useState<File | null>(null)
   const [sourceLink, setSourceLink] = useState('')
@@ -148,6 +174,7 @@ export default function TripWizard() {
   const [modal, setModal] = useState<'preferences' | 'sources' | 'help' | 'new' | 'video-link' | null>(null)
   const [viewVersion, setViewVersion] = useState<Plan | null>(null)
   const [mobileView, setMobileView] = useState<'chat' | 'plan'>('chat')
+  const [booted, setBooted] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const active = useRef<AbortController | null>(null)
@@ -155,6 +182,8 @@ export default function TripWizard() {
   const lastPlan = versions.at(-1)
   const activePlan = viewVersion ?? lastPlan
   const youtubeAvailable = status?.providers.some(provider => provider.provider === 'youtube' && provider.status === 'available')
+  const sourcePlatform = detectVideoPlatform(sourceLink)
+  const linkPreviewPlatform = detectVideoPlatform(linkInput.trim())
   const canReplan = lastPlan && video === plannedVideo && sourceLink === plannedLink &&
     draft.useDemoVideo === lastPlan.preferences.useDemoVideo
   const completeDraft = ready(draft) ? draft : null
@@ -180,7 +209,7 @@ export default function TripWizard() {
     setMessages(prev => [...prev, { id: crypto.randomUUID(), role, text, plan }])
   }
   async function loadStatus() { try { setStatus(await api.status()); setStatusError(false) } catch { setStatusError(true) } }
-  useEffect(() => { void loadStatus(); return () => active.current?.abort() }, [])
+  useEffect(() => { return () => active.current?.abort() }, [])
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'instant' }) }, [messages, busy, error, planNotice])
 
   async function run(task: (signal: AbortSignal) => Promise<void>, text: string, retry: () => void) {
@@ -193,24 +222,30 @@ export default function TripWizard() {
   }
   function acceptPlan(plan: Plan) {
     setVersions(prev => [...prev, plan]); setViewVersion(null); setDraft(plan.preferences)
-    setSuggestions(['Kéo dài tới 00:00', 'Thêm bar chill & ăn đêm', 'Đổi sang xe máy', 'Tính lại lịch'])
+    const modeChip = plan.preferences.travelMode === 'TWO_WHEELER' ? 'Đổi sang ô tô' : 'Đổi sang xe máy'
+    setSuggestions(['Kéo dài tới 00:00', 'Thêm bar chill & ăn đêm', modeChip, 'Tính lại lịch'])
     setMobileView('plan')
     add('assistant', plan.itineraryVersion === 1 ? 'Mình đã dựng lịch từ những điều kiện bạn cung cấp. Bạn có thể xem bản đồ tương tác, lọc theo ngày và nhắn thêm để tinh chỉnh lịch bên phải nhé.' : `Đã cập nhật lịch V${plan.itineraryVersion} ở bảng bên phải. Xem mục Video & Nguồn để đối chiếu các thay đổi.`, plan)
   }
   function generate(prefs: PreferenceValues = draft as PreferenceValues, attached = video, link = sourceLink) {
-    if (!ready(prefs)) { setError(new ApiError('Hãy điền đầy đủ các điều kiện chuyến đi, gồm cách đi xe và giới hạn quãng đường.')); return }
+    if (!ready(prefs)) { setError(new ApiError('Hãy điền đầy đủ thông tin chuyến đi rồi thử lại.')); return }
+    const normalizedPrefs: PreferenceValues = {
+      ...prefs,
+      maxOneWayKm: prefs.maxOneWayKm ?? routeRange.suggestions[0] ?? 1500,
+      transport: prefs.travelMode !== 'WALK' ? (prefs.transport ?? { method: 'self' }) : null,
+    }
     void run(async signal => {
-      acceptPlan(await api.generate(prefs, attached, link, signal))
+      acceptPlan(await api.generate(normalizedPrefs, attached, link, signal))
       setPlannedVideo(attached)
       setPlannedLink(link)
-    }, status?.demo ? 'Đang lập và kiểm tra lịch minh họa…' : 'Đang phân tích video, tìm địa điểm và kiểm tra lịch trình…', () => generate(prefs, attached, link))
+    }, status?.demo ? 'Đang lập và kiểm tra lịch minh họa…' : 'Đang phân tích video, tìm địa điểm và kiểm tra lịch trình…', () => generate(normalizedPrefs, attached, link))
   }
   function replan(action: ReplanAction) {
     if (!lastPlan) return
     void run(async signal => { acceptPlan(await api.replan(lastPlan, action, signal)) }, 'Đang kiểm tra lại tuyến đường và giờ mở cửa…', () => replan(action))
   }
   function send(text = input, echo = true) {
-    if (!text.trim() || busy) return
+    if (!text.trim() || busy || active.current) return
     if (/^https?:\/\/\S+$/i.test(text.trim())) {
       if (attachLink(text)) setInput('')
       return
@@ -289,11 +324,9 @@ export default function TripWizard() {
   const facts = [
     { icon: MapPin, label: 'Xuất phát', value: draft.origin }, { icon: Compass, label: 'Điểm đến', value: draft.region },
     { icon: CalendarDays, label: 'Khởi hành', value: draft.startAt ? date(draft.startAt) + ' · ' + new Date(draft.startAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' }) : null },
-    { icon: Car, label: 'Phương tiện', value: draft.travelMode ? modeName[draft.travelMode] + (draft.transport ? ' · ' + transportName[draft.transport.method] : '') : null },
-    { icon: Route, label: 'Giới hạn đường một chiều', value: draft.maxOneWayKm ? km(draft.maxOneWayKm) + ' km' : null },
+    { icon: Car, label: 'Phương tiện', value: draft.travelMode ? modeName[draft.travelMode] : null },
     { icon: Wallet, label: 'Ngân sách cả nhóm', value: draft.budgetVnd ? money(draft.budgetVnd) : null },
     { icon: Users, label: 'Số người / số ngày', value: draft.travelers && draft.days ? `${draft.travelers} người · ${draft.days} ngày` : null },
-    { icon: CalendarDays, label: 'Kết thúc / Bám video', value: `${formatEndHour(draft.dayEndHour)} · ${vibeModeName[draft.vibeMode]}` },
   ]
   const completeFacts = facts.filter(f => f.value).length
   function savePreferences(value: Draft) {
@@ -334,15 +367,22 @@ export default function TripWizard() {
     else generate(completeDraft)
   }
   return <div className={`layla-shell${lastPlan ? ' has-plan' : ''} mobile-${mobileView}`}>
-    {lastPlan && <div className="mobile-view-switch" role="tablist" aria-label="Chuyển góc nhìn">
+    {!booted && <StartupSplash onReady={providers => {
+      if (providers) { setStatus(providers); setStatusError(false) }
+      else { setStatusError(true) }
+      setBooted(true)
+    }} />}
+    <div className="mobile-view-switch" role="tablist" aria-label="Chuyển góc nhìn">
       <button type="button" role="tab" aria-selected={mobileView === 'chat'} onClick={() => setMobileView('chat')}>Trò chuyện</button>
-      <button type="button" role="tab" aria-selected={mobileView === 'plan'} onClick={() => setMobileView('plan')}>Lịch trình &amp; Bản đồ</button>
-    </div>}
+      <button type="button" role="tab" aria-selected={mobileView === 'plan'} onClick={() => setMobileView('plan')}>
+        {lastPlan ? 'Lịch trình & Bản đồ' : 'Khám phá'}
+      </button>
+    </div>
 
     <section className="chat-pane layla-chat-pane" aria-label="Trò chuyện với VIBE2VN">
       <header className="layla-chat-header">
         <a className="brand" href="#" onClick={e => { e.preventDefault(); log.current?.scrollTo({ top: 0 }) }}>
-          <img className="brand-logo-mark" src="/logo-mark.png" alt="Vibe2VN" />
+          <img className="brand-logo-mark" src="/logo-mark.svg" alt="Vibe2VN" />
           <span className="brand-wordmark">
             <span className="brand-navy">Vibe</span>
             <span className="brand-teal">2</span>
@@ -390,11 +430,14 @@ export default function TripWizard() {
         </div>
         <div className="chat-video-banner-copy">
           {video || sourceLink ? <>
-            <strong>Đã gắn video cảm hứng</strong>
-            <span>{video ? `${video.name} · ${(video.size / 1024 / 1024).toFixed(1)} MB` : `Link · ${new URL(sourceLink).hostname}`}</span>
+            <strong>
+              Đã gắn video cảm hứng
+              {sourcePlatform && <span className={`platform-badge ${sourcePlatform.badgeClass}`}>{sourcePlatform.platform}</span>}
+            </strong>
+            <span>{video ? `${video.name} · ${(video.size / 1024 / 1024).toFixed(1)} MB` : `Link · ${sourcePlatform?.host || sourceLink}`}</span>
           </> : <>
             <strong>Bắt đầu từ video cảm hứng</strong>
-            <span>Gửi clip du lịch bạn thích để AI ghép thành lịch trình thực tế.</span>
+            <span>Hỗ trợ YouTube, TikTok, Instagram, Facebook hoặc tải tệp MP4/MOV.</span>
           </>}
         </div>
         <div className="chat-video-banner-actions">
@@ -425,13 +468,26 @@ export default function TripWizard() {
           </div>
         </div>)}
         {busy && <div className="busy" role="status"><LoaderCircle size={17} className="spinner" /><span>{busyText}</span></div>}
-        {error && <div className="error-box" role="alert"><strong>{error.message}</strong>
+        {error && <div className="error-box" role="alert">
+          <div className="error-box-head">
+            <span className="error-badge">{error.code === 'NETWORK_ERROR' ? 'Mất kết nối' : error.retryable ? 'Tạm thời' : 'Cần kiểm tra'}</span>
+            <strong>{error.message}</strong>
+          </div>
+          {error.actionHint && <p className="error-hint">{error.actionHint}</p>}
           {conflicts.length > 0 ? <ul className="conflict-options">{conflicts.flatMap(conflict => conflict.choices.map(place =>
             <li key={place.id}><button disabled={busy} onClick={() => confirmPlace(conflict.name, place)}>
               {place.name}{place.address && <small>{place.address}</small>}
             </button></li>))}
           </ul> : error.details.length > 0 && <details><summary>Chi tiết cần kiểm tra</summary><pre>{JSON.stringify(error.details, null, 2)}</pre></details>}
-          <div><button className="text-button" disabled={busy} onClick={() => retryAction.current?.()}><RefreshCw size={14} />Thử lại</button><button className="text-button" onClick={() => setModal('preferences')}>Sửa điều kiện</button></div>
+          <div className="error-actions">
+            {error.code === 'VIDEO_CONNECTOR_REQUIRED' && (
+              <button type="button" className="text-button" disabled={busy} onClick={() => openVideoModal('file')}>
+                <Upload size={14} />Tải tệp video lên
+              </button>
+            )}
+            <button type="button" className="text-button" disabled={busy} onClick={() => retryAction.current?.()}><RefreshCw size={14} />Thử lại</button>
+            <button type="button" className="text-button" onClick={() => setModal('preferences')}>Sửa điều kiện</button>
+          </div>
         </div>}
       </div>
 
@@ -450,7 +506,7 @@ export default function TripWizard() {
             </button>}
           </div>
           <div className="chat-readiness-track" aria-label={`Đã ghi nhận ${completeFacts} trên ${facts.length} điều kiện`}>
-            {facts.map((f, i) => <span key={i} className={f.value ? 'done' : ''} />)}
+            {facts.map((_, i) => <span key={i} className={i < completeFacts ? 'done' : ''} />)}
           </div>
         </div>}
         {!busy && field === 'maxOneWayKm' && <div className="composer-distance" aria-live="polite">
@@ -466,9 +522,9 @@ export default function TripWizard() {
             <button type="button" onClick={() => setModal('preferences')}>Nhập giá xe</button>}
         </div>}
         {video && <div className="attachment"><FileVideo size={15} /><span>{video.name} · {(video.size / 1024 / 1024).toFixed(1)} MB</span><button disabled={busy} className="icon-button" aria-label="Bỏ video đính kèm" onClick={() => setVideo(null)}><X size={15} /></button></div>}
-        {sourceLink && <div className="attachment"><Link2 size={15} /><span>Link video · {new URL(sourceLink).hostname}</span><button disabled={busy} className="icon-button" aria-label="Bỏ link video" onClick={() => setSourceLink('')}><X size={15} /></button></div>}
+        {sourceLink && <div className="attachment"><Link2 size={15} />{sourcePlatform && <span className={`platform-badge ${sourcePlatform.badgeClass}`}>{sourcePlatform.platform}</span>}<span>{sourcePlatform?.host || sourceLink}</span><button disabled={busy} className="icon-button" aria-label="Bỏ link video" onClick={() => setSourceLink('')}><X size={15} /></button></div>}
         <form className="composer" onSubmit={e => { e.preventDefault(); send() }}>
-          <textarea aria-label="Tin nhắn cho VIBE2VN" placeholder={lastPlan ? 'Nhắn để chỉnh lịch trình (ví dụ: thêm bar đêm, đổi sang ô tô)…' : field === 'origin' ? 'Mình xuất phát từ…' : 'Hỏi hoặc mô tả chuyến đi bạn muốn…'} value={input} maxLength={2000} disabled={busy} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }} rows={2} />
+          <textarea ref={chatInputRef} aria-label="Tin nhắn cho VIBE2VN" placeholder={lastPlan ? 'Nhắn để chỉnh lịch trình (ví dụ: thêm bar đêm, đổi sang ô tô)…' : field === 'origin' ? 'Mình xuất phát từ…' : 'Hỏi hoặc mô tả chuyến đi bạn muốn…'} value={input} maxLength={2000} disabled={busy} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }} rows={2} />
           <div className="composer-toolbar">
             <div className="composer-attach">
               <button className="text-button" type="button" disabled={busy} onClick={() => fileInput.current?.click()}><Paperclip size={16} />Tệp video</button>
@@ -519,8 +575,8 @@ export default function TripWizard() {
           <div className="layla-video-hero-copy">
             <span className="layla-photo-tag">Video DNA</span>
             <h2>Gửi video cảm hứng của bạn</h2>
-            <p>Tải lên video MP4/MOV/WebM hoặc dán link YouTube — AI sẽ trích xuất từng địa điểm &amp; trải nghiệm để dựng thành lịch trình thực tế.</p>
-            <div className="layla-photo-chips"><span>YouTube</span><span>MP4 / MOV</span><span>WebM</span></div>
+            <p>Dán link YouTube, TikTok, Instagram, Facebook hoặc tải video MP4/MOV/WebM — AI sẽ trích xuất từng địa điểm &amp; trải nghiệm để dựng lịch trình thực tế.</p>
+            <div className="layla-photo-chips"><span>YouTube</span><span>TikTok</span><span>Instagram</span><span>Facebook</span><span>MP4 / MOV</span></div>
           </div>
           <div className="layla-video-hero-actions">
             <button type="button" className="layla-photo-cta" disabled={busy} onClick={() => openVideoModal('file')}>
@@ -548,7 +604,11 @@ export default function TripWizard() {
                     <div className="layla-photo-chips">
                       {item.chips.map(chip => <span key={chip}>{chip}</span>)}
                     </div>
-                    <button type="button" className="layla-photo-cta" disabled={busy} onClick={() => send(item.prompt)}>
+                    <button type="button" className="layla-photo-cta" disabled={busy} onClick={() => {
+                      setInput(item.prompt)
+                      setMobileView('chat')
+                      setTimeout(() => chatInputRef.current?.focus(), 0)
+                    }}>
                       {item.cta}
                     </button>
                   </div>
@@ -574,10 +634,16 @@ export default function TripWizard() {
       </div>
 
       {videoModalTab === 'link' ? <form onSubmit={event => { event.preventDefault(); attachLink(linkInput) }}>
-        <label>URL video<input type="url" required maxLength={2048} placeholder="https://…" value={linkInput} onChange={event => setLinkInput(event.target.value)} /></label>
+        <label>URL video<input type="url" required maxLength={2048} placeholder="https://www.youtube.com/... hoặc https://www.tiktok.com/..." value={linkInput} onChange={event => setLinkInput(event.target.value)} /></label>
+        {linkPreviewPlatform && (
+          <p className="video-platform-hint">
+            <span className={`platform-badge ${linkPreviewPlatform.badgeClass}`}>{linkPreviewPlatform.platform}</span>
+            <span>{linkPreviewPlatform.note}</span>
+          </p>
+        )}
         <p className="muted">{youtubeAvailable
-          ? 'Dùng link YouTube công khai hoặc link trực tiếp tới MP4, MOV hoặc WebM. TikTok, Instagram và Facebook cần connector được cấp quyền.'
-          : 'Dùng link trực tiếp tới MP4, MOV hoặc WebM. Link mạng xã hội cần nhà cung cấp đã được cấu hình.'}</p>
+          ? 'Hỗ trợ trực tiếp YouTube/Shorts, TikTok (metadata công khai oEmbed), link MP4/MOV/WebM; Instagram/Facebook dùng connector hoặc tải tệp video gốc.'
+          : 'Hỗ trợ TikTok (metadata công khai oEmbed) và link trực tiếp tới MP4, MOV hoặc WebM. Các link mạng xã hội khác dùng connector hoặc tải tệp lên.'}</p>
         {linkError && <p className="error-text" role="alert">{linkError}</p>}
         <button className="primary" type="submit">Dùng link này</button>
       </form> : <div className="video-upload-panel">

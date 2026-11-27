@@ -1,6 +1,9 @@
 export type Mode = 'DRIVE' | 'TWO_WHEELER' | 'WALK'
 export type TripEnd = 'origin' | 'destination'
 export type VibeMode = 'strict' | 'balanced' | 'flexible'
+export type PaceMode = 'relaxed' | 'balanced' | 'packed'
+export type SessionName = 'morning' | 'afternoon' | 'evening'
+export type PartyComposition = { adults: number; children: number; seniors: number }
 export type Transport = {
   method: 'self' | 'booked' | 'rental'; fuelLitersPer100Km?: number | null; fuelVndPerLiter?: number | null;
   fareVnd?: number | null; fareVndPerKm?: number | null; rentalVndPerDay?: number | null; extraVnd?: number;
@@ -12,17 +15,19 @@ export type Weights = { vibe: number; price: number; reviews: number; proximity:
 export type Draft = {
   origin: string | null; region: string | null; startAt: string | null; days: number | null;
   travelMode: Mode | null; maxOneWayKm: number | null; budgetVnd: number | null; travelers: number | null;
+  partyComposition?: PartyComposition | null; pace?: PaceMode; stopsPerDay?: (number | null)[] | null;
+  activeSessions?: SessionName[]; dietaryConstraints?: string[]; accessibilityNotes?: string[];
   tripEnd: TripEnd; transport: Transport | null;
   wishes: string; mustVisit: string[]; avoid: string[]; budgetHard: boolean; weights: Weights;
   useDemoVideo: boolean; dayEndHour: number; vibeMode: VibeMode;
 }
-export type Preferences = { [K in keyof Draft]: K extends 'transport' ? Draft[K] : NonNullable<Draft[K]> }
+export type Preferences = { [K in keyof Draft]: K extends 'transport' | 'partyComposition' | 'stopsPerDay' ? Draft[K] : NonNullable<Draft[K]> }
 export type Source = { provider: string; fetchedAt: string; status: string; attribution: string; url: string | null }
 export type Attribution = { displayName?: string; uri?: string; photoUri?: string }
 export type VideoActivity = { name: string; startSeconds: number; endSeconds: number; features: string[]; tags: string[] }
 export type ExperienceGroup = { title: string; scope: 'same_venue' | 'same_service'; status: 'confirmed' | 'unclear'; context: string; evidence: string; activityIndices: number[]; requiredIndices: number[] }
 export type GroupOffer = { groupIndex: number; title: string; url: string; source: string; status: 'partial' | 'verified'; note: string; matchedIndices: number[]; startingPriceVnd: number | null; priceUnit?: 'person' | 'group' | 'unknown'; rating: number | null; ratingCount: number | null }
-export type VideoSource = { kind: 'upload' | 'direct_url' | 'youtube' | 'connector' | 'demo' | 'wishes'; status: 'live' | 'fixture'; provider: string | null }
+export type VideoSource = { kind: 'upload' | 'direct_url' | 'youtube' | 'connector' | 'social_oembed' | 'demo' | 'wishes'; status: 'live' | 'fixture'; provider: string | null }
 type Price = { minVnd: number | null; maxVnd: number | null; unit: string; confidence: string; source: string; fetchedAt: string | null }
 export type Place = {
   canonicalId: string; name: string; category: string; location: { lat: number; lng: number }; address: string; streetAddress?: string;
@@ -42,6 +47,9 @@ export type Place = {
   touristQuality?: number | null;
   activityMatches?: { activityIndex: number; score: number; matchedTags: string[] }[];
   groupOffer?: GroupOffer | null;
+  preferredTimeSlot?: string | null;
+  activityWeight?: number;
+  aiMatchReason?: string | null;
 }
 export type RouteLeg = { fromPlaceId: string; toPlaceId: string; mode: Mode; durationSeconds: number | null; distanceMeters: number | null; routeStatus: string; source: string; departureTime: string; trafficAware: boolean; fetchedAt?: string | null; geometry?: Location[][] | null; encodedPolyline?: string | null }
 export type Stop = { place: Place; arriveAt: string; departAt: string; visitDurationMinutes: number; locked: boolean; issues: string[]; leg: RouteLeg; openForFullVisit: boolean | null; matchedActivityIndex?: number | null }

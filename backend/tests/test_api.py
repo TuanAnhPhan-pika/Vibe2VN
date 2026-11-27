@@ -18,7 +18,7 @@ def test_multipart_generate_and_provider_truth():
 
 def test_chat_collects_and_validates_fields():
     draft = {}
-    answers = [('origin', 'TP.HCM'), ('region', 'Vũng Tàu'), ('startAt', '23/11/2026 07:00'), ('days', '1 ngày'), ('travelMode', 'Ô tô'), ('maxOneWayKm', '150 km'), ('budgetVnd', '1,5 triệu'), ('travelers', '2 người')]
+    answers = [('origin', 'TP.HCM'), ('region', 'Vũng Tàu'), ('startAt', '23/11/2026 07:00'), ('days', '1 ngày'), ('travelMode', 'Ô tô'), ('budgetVnd', '1,5 triệu'), ('travelers', '2 người')]
     for field, answer in answers:
         result = client.post('/api/chat', json={'message': answer, 'draft': draft, 'field': field})
         assert result.status_code == 200, result.text
@@ -26,6 +26,7 @@ def test_chat_collects_and_validates_fields():
         draft = data['draft']
     assert data['readyToPlan'] and draft['budgetVnd'] == 1500000
     assert draft['startAt'].endswith('+07:00')
+    assert draft['maxOneWayKm'] == 1500
     invalid = client.post('/api/chat', json={'message': '8 ngày', 'draft': {}, 'field': 'days'}).json()
     assert invalid['draft']['days'] is None
 
@@ -62,17 +63,21 @@ def test_one_way_trip_keeps_vehicle_price_in_the_group_budget():
     assert response.json()["error"]["code"] == "TRANSPORT_ABOVE_BUDGET"
 
 
-def test_transport_choice_in_chat_before_kilometer_limit():
+def test_transport_choice_in_chat_defaults_and_skips_kilometer_limit():
     first = client.post("/api/chat", json={
         "message": "Ô tô", "field": "travelMode",
-        "draft": {**PREFS, "days": 1, "tripEnd": "destination"},
+        "draft": {"origin": "TP.HCM", "region": "Vũng Tàu", "startAt": "2026-11-28T07:00:00+07:00", "days": 1, "budgetVnd": 1500000, "travelers": 2},
     }).json()
-    assert first["nextField"] == "transport" and "Thuê xe tự lái" in first["suggestions"]
-    answer = client.post("/api/chat", json={
-        "message": "Thuê xe tự lái", "field": "transport", "draft": first["draft"],
+    assert first["draft"]["transport"]["method"] == "self"
+    assert first["nextField"] is None
+    assert first["readyToPlan"] is True
+
+    skip = client.post("/api/chat", json={
+        "message": "Bỏ qua", "field": "startAt",
+        "draft": {"origin": "TP.HCM", "region": "Đà Lạt"},
     }).json()
-    assert answer["draft"]["transport"]["method"] == "rental"
-    assert answer["nextField"] == "maxOneWayKm" and not answer["suggestions"]
+    assert skip["draft"]["startAt"] is not None
+    assert skip["nextField"] == "days"
 
 
 def test_self_managed_transport_is_outside_the_visit_budget():

@@ -1,0 +1,731 @@
+from datetime import datetime, timedelta
+import json
+
+import pytest
+
+from app.config import Settings
+from app.domain.planner import schedule
+from app.providers.goong_places import _clean_goong_address
+from app.schemas import (
+    ChatDraft,
+    ChatRequest,
+    ExperienceDNA,
+    Location,
+    OpenWindow,
+    PartyComposition,
+    Place,
+    Preferences,
+    RouteLeg,
+    Source,
+)
+from app.services import ai_matching
+from app.services.chat import chat
+from app.timezones import VN
+
+
+class _StaticRoutes:
+    async def quote(self, origin: str, destination: str, mode: str, departure: datetime) -> RouteLeg:
+        return RouteLeg(
+            fromPlaceId=origin,
+            toPlaceId=destination,
+            mode=mode,
+            departureTime=departure,
+            distanceMeters=3500,
+            durationSeconds=600,
+            routeStatus="OK",
+            source="test_routes",
+        )
+
+
+def _make_place(
+    pid: str,
+    name: str,
+    *,
+    category: str = "tourist_attraction",
+    tags: list[str] | None = None,
+    duration: int = 60,
+    score: float = 80.0,
+    day_start: datetime,
+    open_hour: int = 6,
+    close_hour: int = 23,
+    weight: int = 1,
+    preferred_slot: str | None = None,
+) -> Place:
+    start = day_start.replace(hour=open_hour, minute=0, second=0, microsecond=0)
+    end = day_start.replace(hour=close_hour, minute=0, second=0, microsecond=0)
+    return Place(
+        canonicalId=pid,
+        name=name,
+        category=category,
+        location=Location(lat=11.94 + (hash(pid) % 100) * 0.0001, lng=108.44),
+        address="Đà Lạt, Lâm Đồng",
+        tags=tags or ["explore"],
+        businessStatus="OPERATIONAL",
+        openingHoursQuality="CURRENT_NEXT_7_DAYS",
+        openWindows=[OpenWindow(start=start, end=end)],
+        sources=[Source(provider="test", fetchedAt=day_start, status="live", attribution="test")],
+        dataStatus="live",
+        visitDurationMinutes=duration,
+        score=score,
+        scoreBreakdown={"vibe": score, "price": 70, "reviews": 80, "proximity": 85},
+        activityWeight=weight,
+        preferredTimeSlot=preferred_slot,
+    )
+
+
+def _full_matrix(places: list[Place], origin_id: str, mode: str, departure: datetime, *, first_leg_seconds: int = 600):
+    ids = [origin_id, *[p.canonicalId for p in places]]
+    matrix = {}
+    for a in ids:
+        for b in ids:
+            if a == b:
+                continue
+            dur = first_leg_seconds if a == origin_id else 600
+            matrix[(a, b)] = RouteLeg(
+                fromPlaceId=a,
+                toPlaceId=b,
+                mode=mode,
+                departureTime=departure,
+                distanceMeters=3500,
+                durationSeconds=dur,
+                routeStatus="OK",
+                source="test_routes",
+            )
+    return matrix
+
+
+def test_chat_extracts_family_halal_seafood_date_and_prompt_overrides():
+    msg = (
+        "đà lạt\n"
+        "Từ tphcm\n"
+        "3 ngày\n"
+        "2 người lớn 1 trẻ em 1 người già\n"
+        "muốn ăn đặc sản địa phương (không thịt heo chồng chị đạo hồi, mẹ chồng dị ứng hải sản)\n"
+        "Kinh phí 10 triệu\n"
+        "ngày 30-11 khởi hành đi tham quan văn hóa tâm linh\n"
+        "ngày 2 chơi 10 điểm, chỉ chơi sáng và chiều không chơi tối"
+    )
+    res = chat(ChatRequest(message=msg, draft=ChatDraft()))
+    d = res["draft"]
+    assert d["origin"].lower() == "tphcm"
+    assert d["region"].lower() == "đà lạt"
+    assert d["days"] == 3
+    assert d["travelers"] == 4
+    assert d["partyComposition"] == {"adults": 2, "children": 1, "seniors": 1}
+    assert d["pace"] == "relaxed"
+    assert d["budgetVnd"] == 10_000_000
+    assert "no_pork" in d["dietaryConstraints"]
+    assert "halal" in d["dietaryConstraints"]
+    assert "no_seafood" in d["dietaryConstraints"]
+    assert d["stopsPerDay"][1] == 10
+    assert d["activeSessions"] == ["morning", "afternoon"]
+    assert "11-30" in d["startAt"]
+
+
+def test_clean_goong_address_strips_placeholder_prefixes():
+    assert _clean_goong_address("Địa điểm không tên, Road, Phường 8, Đà Lạt, Lâm Đồng") == "Phường 8, Đà Lạt, Lâm Đồng"
+    assert _clean_goong_address("Unnamed Road, Xuân Thọ, Đà Lạt") == "Xuân Thọ, Đà Lạt"
+
+
+@pytest.mark.asyncio
+async def test_night_market_never_scheduled_before_18_even_when_locked():
+    day_start = datetime(2026, 11, 28, 7, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:dalat",
+        region="Đà Lạt",
+        startAt=day_start,
+        days=1,
+        dayEndHour=22,
+        travelMode="DRIVE",
+        tripEnd="origin",
+        budgetVnd=5_000_000,
+        travelers=2,
+        pace="relaxed",
+    )
+    places = [
+        _make_place("p1", "Thung Lũng Tình Yêu", tags=["explore"], duration=120, score=82, day_start=day_start),
+        _make_place("p2", "Bảo tàng Lâm Đồng", tags=["museum"], duration=90, score=80, day_start=day_start),
+        _make_place("p3", "Nhà hàng Lẩu Gà", category="restaurant", tags=["food"], duration=75, score=78, day_start=day_start),
+        _make_place("p4", "Chợ đêm Đà Lạt", category="market", tags=["market"], duration=90, score=95, day_start=day_start, preferred_slot="night"),
+    ]
+    matrix = _full_matrix(places, "origin:dalat", "DRIVE", day_start)
+    days, _, _, _ = await schedule(places, prefs, {"p4"}, "origin:dalat", _StaticRoutes(), matrix)
+    night_stop = next(s for s in days[0].stops if s.place.canonicalId == "p4")
+    assert night_stop.arriveAt.hour >= 18
+
+
+@pytest.mark.asyncio
+async def test_active_sessions_morning_afternoon_keeps_dinner_meal():
+    day_start = datetime(2026, 11, 28, 7, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:dalat",
+        region="Đà Lạt",
+        startAt=day_start,
+        days=1,
+        dayEndHour=21,
+        travelMode="DRIVE",
+        tripEnd="origin",
+        budgetVnd=5_000_000,
+        travelers=2,
+        pace="balanced",
+        activeSessions=["morning", "afternoon"],
+    )
+    places = [
+        _make_place("p1", "Quảng trường Lâm Viên", tags=["explore"], duration=90, score=88, day_start=day_start),
+        _make_place("p2", "Dinh Bảo Đại", tags=["museum"], duration=120, score=86, day_start=day_start),
+        _make_place("p3", "Chùa Linh Phước", tags=["temple"], duration=120, score=84, day_start=day_start),
+        _make_place("p4", "Thiền Viện Trúc Lâm", tags=["temple"], duration=120, score=83, day_start=day_start),
+        _make_place("p5", "Cơm Niêu Đà Lạt", category="restaurant", tags=["food"], duration=75, score=82, day_start=day_start),
+        _make_place("p6", "Bar Acoustic Đêm", category="bar", tags=["nightlife"], duration=90, score=92, day_start=day_start, preferred_slot="night"),
+    ]
+    matrix = _full_matrix(places, "origin:dalat", "DRIVE", day_start)
+    days, _, _, _ = await schedule(places, prefs, set(), "origin:dalat", _StaticRoutes(), matrix)
+    stop_ids = [s.place.canonicalId for s in days[0].stops]
+    assert "p6" not in stop_ids
+
+
+@pytest.mark.asyncio
+async def test_semantic_match_filters_halal_and_seafood_and_falls_back_safely():
+    day_start = datetime(2026, 11, 28, 7, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="TP.HCM",
+        region="Đà Lạt",
+        startAt=day_start,
+        days=1,
+        travelMode="DRIVE",
+        tripEnd="destination",
+        budgetVnd=5_000_000,
+        travelers=4,
+        partyComposition=PartyComposition(adults=2, children=1, seniors=1),
+        pace="relaxed",
+        dietaryConstraints=["no_pork", "halal", "no_seafood"],
+    )
+    dna = ExperienceDNA(scenes=["Đà Lạt"], mood=["nhẹ nhàng"], activityTags=["explore"], aestheticTags=[], unknowns=[], confidence=0.9, activities=[])
+    places = [
+        _make_place("p_pork", "Bánh mì xíu mại thịt heo", category="restaurant", tags=["food"], day_start=day_start),
+        _make_place("p_sea", "Hải sản Tươi Sống Biển Đông", category="seafood", tags=["food"], day_start=day_start),
+        _make_place("p_ok", "Lẩu Gà Lá É", category="restaurant", tags=["food"], duration=180, day_start=day_start),
+        _make_place("p_night", "Phố đêm Đà Lạt", category="market", tags=["market"], day_start=day_start),
+    ]
+    matched = await ai_matching.semantic_match_places(places, dna, prefs, http=object(), locked=set())
+    ids = [p.canonicalId for p in matched]
+    assert "p_pork" not in ids
+    assert "p_sea" not in ids
+    assert "p_ok" in ids
+    ok_place = next(p for p in matched if p.canonicalId == "p_ok")
+    night_place = next(p for p in matched if p.canonicalId == "p_night")
+    assert ok_place.activityWeight == 2
+    assert night_place.preferredTimeSlot == "night"
+
+
+@pytest.mark.asyncio
+async def test_1805_arrival_scales_to_one_third_and_afternoon_sessions_skip_breakfast_safely():
+    day_start = datetime(2026, 11, 28, 7, 0, tzinfo=VN)
+    prefs_late = Preferences(
+        origin="origin:hcm",
+        region="Đà Lạt",
+        startAt=day_start,
+        days=1,
+        dayEndHour=23,
+        travelMode="DRIVE",
+        tripEnd="destination",
+        budgetVnd=5_000_000,
+        travelers=2,
+        pace="balanced",
+    )
+    places = [
+        _make_place(f"p{i}", f"Điểm {i}", tags=["explore"], duration=60, score=90 - i, day_start=day_start)
+        for i in range(1, 6)
+    ]
+    # 11 hours 5 min -> arrival 18:05
+    matrix_late = _full_matrix(places, "origin:hcm", "DRIVE", day_start, first_leg_seconds=11 * 3600 + 300)
+    days_late, _, _, _ = await schedule(
+        places, prefs_late, set(), "origin:hcm", _StaticRoutes(), matrix_late, destination_id="dest:dalat"
+    )
+    assert len(days_late[0].stops) <= max(2, round(7 / 3))
+
+    # Afternoon+evening only with zero breakfast venues must still schedule afternoon stops >= 12:00
+    prefs_afternoon = Preferences(
+        origin="origin:dalat",
+        region="Đà Lạt",
+        startAt=day_start,
+        days=1,
+        dayEndHour=22,
+        travelMode="DRIVE",
+        tripEnd="origin",
+        budgetVnd=5_000_000,
+        travelers=2,
+        pace="balanced",
+        activeSessions=["afternoon", "evening"],
+    )
+    matrix_local = _full_matrix(places, "origin:dalat", "DRIVE", day_start)
+    days_aft, _, _, _ = await schedule(places, prefs_afternoon, set(), "origin:dalat", _StaticRoutes(), matrix_local)
+    assert len(days_aft[0].stops) >= 3
+    assert days_aft[0].stops[0].arriveAt.hour >= 12
+
+
+def test_multiday_stops_override_sanitization_and_cors_headers():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    res = chat(
+        ChatRequest(
+            message="Đi Đà Lạt từ TP.HCM 2 ngày, ngày 1 chơi 4 điểm, ngày 2 chơi 8 điểm, ngày 0 chơi 9 điểm",
+            draft=ChatDraft(),
+        )
+    )
+    assert res["draft"]["stopsPerDay"][:2] == [4, 8]
+
+    draft = ChatDraft(dietaryConstraints=["  không\năn\tđậu phộng và các loại hạt rất dài quá 40 ký tự nè  "])
+    assert len(draft.dietaryConstraints[0]) <= 40
+    assert "\n" not in draft.dietaryConstraints[0]
+
+    client = TestClient(app)
+    opt = client.options(
+        "/api/admin/config",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "X-Admin-Token",
+        },
+    )
+    assert opt.status_code == 200
+    assert "x-admin-token" in opt.headers.get("access-control-allow-headers", "").lower()
+
+
+def test_souvenir_venue_kind_brand_dedup_and_single_line_city_nlu():
+    from app.domain.experience import brand_key, venue_kind
+    from app.domain.matcher import shortlist
+
+    day_start = datetime(2026, 12, 1, 7, 0, tzinfo=VN)
+    shop1 = _make_place("s1", "Cửa hàng đặc sản Kim Phú", category="restaurant", tags=["food"], day_start=day_start, score=90)
+    shop2 = _make_place("s2", "Đặc sản Ngon Lạ - Đà Lạt", category="tourist_attraction", tags=[], day_start=day_start, score=88)
+    shop3 = _make_place("s3", "Đặc sản Ngon Lạ - Mai Anh Đào", category="tourist_attraction", tags=[], day_start=day_start, score=85)
+    b_food = _make_place("f1", "Quán Bánh Căn Lệ", category="restaurant", tags=["food"], day_start=day_start, score=80)
+    d_food = _make_place("f2", "Nhà hàng Cơm Niêu Như Ngọc", category="restaurant", tags=["food"], day_start=day_start, score=82)
+
+    assert venue_kind(shop1) == "shopping"
+    assert venue_kind(shop2) == "shopping"
+    assert venue_kind(b_food) == "restaurant"
+    assert venue_kind(d_food) == "restaurant"
+    assert brand_key(shop2.name) == brand_key(shop3.name) == "dac san ngon la"
+
+    sl = shortlist([shop1, shop2, shop3, b_food, d_food], set(), 4, prefer_known_hours=True)
+    sl_ids = {p.canonicalId for p in sl}
+    assert not ({"s2", "s3"} <= sl_ids), "Multi-branch brand must be deduplicated in shortlist"
+
+    res = chat(
+        ChatRequest(
+            message="Đà Lạt 2 ngày từ Đà Lạt bằng ô tô, ngày mai 07:00, 4 triệu, 2 người",
+            draft=ChatDraft(),
+        )
+    )
+    assert res["draft"]["region"] == "Đà Lạt"
+    assert res["draft"]["origin"] == "Đà Lạt"
+    assert res["draft"]["days"] == 2
+
+
+@pytest.mark.asyncio
+async def test_full_day_schedule_places_breakfast_lunch_dinner_and_caps_souvenir_shops():
+    day_start = datetime(2026, 12, 1, 7, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:dalat",
+        region="Đà Lạt",
+        startAt=day_start,
+        days=1,
+        dayEndHour=22,
+        travelMode="DRIVE",
+        tripEnd="origin",
+        budgetVnd=4_000_000,
+        travelers=2,
+        pace="balanced",
+        wishes="tham quan nổi tiếng, văn hóa, đặc sản địa phương và cà phê",
+    )
+    places = [
+        _make_place("b1", "Quán Bánh Căn Lệ", category="restaurant", tags=["food"], duration=45, score=75, day_start=day_start),
+        _make_place("l1", "Nhà hàng Cơm Niêu Như Ngọc", category="restaurant", tags=["food"], duration=60, score=76, day_start=day_start),
+        _make_place("d1", "Lẩu Gà Lá É Tao Ngộ", category="restaurant", tags=["food"], duration=75, score=77, day_start=day_start),
+        _make_place("v1", "Quảng trường Lâm Viên", category="tourist_attraction", tags=["explore"], duration=60, score=85, day_start=day_start),
+        _make_place("v2", "Dinh Bảo Đại", category="museum", tags=["explore"], duration=75, score=84, day_start=day_start),
+        _make_place("v3", "Nhà thờ Con Gà", category="church", tags=["explore"], duration=60, score=83, day_start=day_start),
+        _make_place("c1", "Tiệm Cà Phê Túi Mơ To", category="cafe", tags=["cafe"], duration=60, score=82, day_start=day_start),
+        _make_place("sh1", "Cửa hàng đặc sản Kim Phú", category="store", tags=["shopping"], duration=45, score=92, day_start=day_start),
+        _make_place("sh2", "Đặc sản Ngon Lạ - Đà Lạt", category="store", tags=["shopping"], duration=45, score=91, day_start=day_start),
+    ]
+    matrix = _full_matrix(places, "origin:dalat", "DRIVE", day_start, first_leg_seconds=600)
+    days, _, _, _ = await schedule(places, prefs, set(), "origin:dalat", _StaticRoutes(), matrix)
+    stops = days[0].stops
+    meal_hours = [s.arriveAt.hour + s.arriveAt.minute / 60.0 for s in stops if s.place.canonicalId in {"b1", "l1", "d1"}]
+    assert len(meal_hours) >= 2, f"Expected at least 2 meals (breakfast/lunch/dinner), got {[s.place.name for s in stops]}"
+    assert any(7.0 <= h <= 9.5 for h in meal_hours), f"Expected breakfast in 07:00-09:30, got {meal_hours}"
+    assert any(11.0 <= h <= 13.75 for h in meal_hours), f"Expected lunch in 11:00-13:45, got {meal_hours}"
+    shop_stops = [s for s in stops if s.place.canonicalId in {"sh1", "sh2"}]
+    assert len(shop_stops) <= 1, f"Expected souvenir shops capped <= 1, got {[s.place.name for s in shop_stops]}"
+
+
+@pytest.mark.asyncio
+async def test_cafe_and_park_venue_kind_caps_and_goong_meal_pool():
+    from app.domain.experience import venue_kind
+    from app.providers.goong_places import GoongPlacesProvider
+
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    cafe = _make_place("c1", "Tiệm cà phê Bình Minh Ơi", category="tourist_attraction", tags=["explore"], day_start=day_start)
+    park = _make_place("p1", "Công viên Biển Đông", category="tourist_attraction", tags=["nature"], day_start=day_start)
+    water_park = _make_place("wp1", "Công viên nước Đầm Sen", category="amusement_park", tags=["explore"], day_start=day_start)
+    assert venue_kind(cafe) == "cafe"
+    assert venue_kind(park) == "park"
+    assert venue_kind(water_park) != "park"
+
+    prefs = Preferences(
+        origin="origin:dn",
+        region="Đà Nẵng",
+        startAt=day_start,
+        days=2,
+        dayEndHour=22,
+        travelMode="DRIVE",
+        tripEnd="origin",
+        budgetVnd=5_000_000,
+        travelers=2,
+        pace="relaxed",
+        wishes="tham quan biển và ẩm thực",
+    )
+    parks = [
+        _make_place(f"pk{i}", f"Công viên Biển {i}", category="park", tags=["nature"], duration=60, score=90 - i, day_start=day_start)
+        for i in range(1, 6)
+    ]
+    others = [
+        _make_place("m1", "Cơm Nhà Vui", category="restaurant", tags=["food"], duration=60, score=80, day_start=day_start),
+        _make_place("m2", "Quán Bánh Xèo Bà Dưỡng", category="restaurant", tags=["food"], duration=60, score=79, day_start=day_start),
+        _make_place("a1", "Bảo tàng Chăm", category="museum", tags=["explore"], duration=60, score=82, day_start=day_start),
+        _make_place("a2", "Cầu Rồng", category="tourist_attraction", tags=["explore"], duration=60, score=81, day_start=day_start),
+    ]
+    all_places = parks + others
+    matrix = _full_matrix(all_places, "origin:dn", "DRIVE", day_start, first_leg_seconds=600)
+    days, _, _, _ = await schedule(all_places, prefs, set(), "origin:dn", _StaticRoutes(), matrix)
+    for d in days:
+        assert sum(1 for s in d.stops if venue_kind(s.place) == "park") <= 1
+    assert sum(1 for d in days for s in d.stops if venue_kind(s.place) == "park") <= 2
+
+    seen_queries: list[str] = []
+
+    class _FakeHTTP:
+        settings = type("S", (), {"goong_api_key": "", "goong_api_keys": [], "require_opening_hours": False})()
+
+        async def request(self, method, url, **kwargs):
+            params = kwargs.get("params") or {}
+            if "/Place/AutoComplete" in url:
+                q = params.get("input", "")
+                seen_queries.append(q)
+                idx = len(seen_queries)
+                return {
+                    "predictions": [
+                        {
+                            "place_id": f"pid_{idx}_{j}",
+                            "description": f"Quán {idx}_{j}, Đà Nẵng",
+                            "structured_formatting": {"main_text": f"Quán {idx}_{j}"},
+                            "compound": {"province": "Đà Nẵng", "district": "Hải Châu"},
+                        }
+                        for j in range(6)
+                    ]
+                }
+            pid = params.get("place_id", "x")
+            return {
+                "result": {
+                    "place_id": pid,
+                    "name": f"Điểm {pid}",
+                    "formatted_address": "Đà Nẵng",
+                    "types": ["tourist_attraction"],
+                    "geometry": {"location": {"lat": 16.05, "lng": 108.2}},
+                }
+            }
+
+    provider = GoongPlacesProvider(_FakeHTTP())
+    res = await provider.discover(["explore", "food"], prefs, destination=Location(lat=16.05, lng=108.2))
+    places_out = res[0] if isinstance(res[0], list) else []
+    assert any("ăn sáng" in q.lower() for q in seen_queries)
+    assert any("nhà hàng" in q.lower() for q in seen_queries)
+    assert len(places_out) > 16
+
+
+def test_diacritic_safe_visit_duration_monument_vs_island():
+    from app.domain.matcher import estimate_visit_duration_minutes
+
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    statue = _make_place("st1", "Tượng Đức Thánh Trần Hưng Đạo", category="tourist_attraction", tags=["explore"], day_start=day_start)
+    kiss_bridge = _make_place("kb1", "Cầu Hôn Phú Quốc", category="tourist_attraction", tags=["explore"], day_start=day_start)
+    island = _make_place("is1", "Đảo Hòn Tằm", category="tourist_attraction", tags=["explore"], day_start=day_start)
+    assert estimate_visit_duration_minutes(statue) == 25
+    assert estimate_visit_duration_minutes(kiss_bridge) != 240
+    assert estimate_visit_duration_minutes(island) == 240
+
+
+@pytest.mark.asyncio
+async def test_ai_matching_adjusts_duration_weight_venue_kind_and_meal_role(monkeypatch):
+    import json
+    from app.domain.experience import venue_kind
+    from app.domain.planner import _time_context_adjustment
+    from app.schemas import ActivityMatch, ExperienceDNA, VideoActivity
+    from app.services import ai_matching
+
+    day_start = datetime(2026, 12, 1, 7, 30, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:hcm",
+        region="TP.HCM",
+        startAt=day_start,
+        days=1,
+        dayEndHour=22,
+        travelMode="DRIVE",
+        tripEnd="origin",
+        budgetVnd=3_000_000,
+        travelers=2,
+        pace="balanced",
+        wishes="tham quan, ẩm thực địa phương",
+        dietaryConstraints=["no_seafood"],
+    )
+    dna = ExperienceDNA(
+        scenes=[],
+        mood=[],
+        activityTags=["explore", "food"],
+        aestheticTags=[],
+        unknowns=[],
+        confidence=0.9,
+        activities=[
+            VideoActivity(name="Thưởng thức bún chả cá", startSeconds=0, endSeconds=30, features=[], tags=["food"]),
+            VideoActivity(name="Tham quan di tích lịch sử", startSeconds=30, endSeconds=60, features=[], tags=["explore"]),
+        ],
+    )
+    statue = _make_place("st", "Tượng Đức Thánh Trần Hưng Đạo", category="tourist_attraction", tags=["explore"], duration=240, score=80, day_start=day_start)
+    statue.activityWeight = 3
+    statue.activityMatches = [ActivityMatch(activityIndex=0, score=6.0, matchedTags=["food"]), ActivityMatch(activityIndex=1, score=8.0, matchedTags=["explore"])]
+    bar = _make_place("bar1", "Market Bar Hội An", category="restaurant", tags=["food"], duration=75, score=75, day_start=day_start)
+    pho = _make_place("pho1", "Quán Ăn Cô Ba", category="tourist_attraction", tags=["explore"], duration=60, score=72, day_start=day_start)
+
+    async def fake_groq(messages, http, schema, instructions, **kwargs):
+        return json.dumps({
+            "items": [
+                {
+                    "id": "st", "vibeScore": 85, "dietaryOk": True, "accessibilityOk": True,
+                    "preferredTimeSlot": "morning", "activityWeight": 1, "visitDurationMinutes": 25,
+                    "venueKind": "attraction", "mealRole": "none", "touristRelevant": True, "reason": "Tượng đài lịch sử ngắn",
+                },
+                {
+                    "id": "bar1", "vibeScore": 70, "dietaryOk": True, "accessibilityOk": True,
+                    "preferredTimeSlot": "night", "activityWeight": 1, "visitDurationMinutes": 60,
+                    "venueKind": "nightlife", "mealRole": "none", "touristRelevant": True, "reason": "Bar buổi tối",
+                },
+                {
+                    "id": "pho1", "vibeScore": 82, "dietaryOk": True, "accessibilityOk": True,
+                    "preferredTimeSlot": "early_morning", "activityWeight": 1, "visitDurationMinutes": 50,
+                    "venueKind": "restaurant", "mealRole": "breakfast", "touristRelevant": True, "reason": "Quán ăn sáng",
+                },
+            ]
+        })
+
+    monkeypatch.setattr(ai_matching, "request_groq_json", fake_groq)
+
+    class _DummyHTTP(ai_matching.ProviderHTTP):
+        def __init__(self):
+            self.settings = type("S", (), {"demo_provider": False, "groq_api_key": "test-key", "gemini_api_key": ""})()
+
+    out = await ai_matching.semantic_match_places([statue, bar, pho], dna, prefs, _DummyHTTP(), set())
+    by_id = {p.canonicalId: p for p in out}
+    assert by_id["st"].visitDurationMinutes == 25
+    assert by_id["st"].activityWeight == 1
+    assert [m.activityIndex for m in by_id["st"].activityMatches] == [1]
+    assert venue_kind(by_id["bar1"]) is None
+    assert venue_kind(by_id["pho1"]) == "restaurant"
+    assert _time_context_adjustment(by_id["pho1"], day_start, []) >= 40.0
+    assert _time_context_adjustment(by_id["bar1"], day_start.replace(hour=18, minute=30), []) < 40.0
+
+
+@pytest.mark.asyncio
+async def test_beach_cap_brand_variants_and_goong_meal_queries_kept(monkeypatch):
+    from app.domain.experience import brand_key, venue_kind
+    from app.providers.goong_places import GoongPlacesProvider
+
+    monkeypatch.setattr("app.providers.goong_places._AUTOCOMPLETE_CACHE", {})
+
+    assert brand_key("Bãi Tắm Biển Mỹ Khê") == brand_key("Bãi biển Mỹ Khê")
+    assert brand_key("Cổng Chợ Đêm Đà Lạt") == brand_key("Chợ Đêm Đà Lạt")
+
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:dn",
+        region="Đà Nẵng",
+        startAt=day_start,
+        days=2,
+        dayEndHour=22,
+        travelMode="DRIVE",
+        tripEnd="origin",
+        budgetVnd=5_000_000,
+        travelers=2,
+        pace="relaxed",
+        wishes="tham quan biển và ẩm thực",
+    )
+    beaches = [
+        _make_place(f"b{i}", f"Bãi biển {i}", category="beach", tags=["beach", "sea"], duration=60, score=92 - i, day_start=day_start)
+        for i in range(1, 5)
+    ]
+    others = [
+        _make_place("m1", "Cơm Nhà Vui", category="restaurant", tags=["food"], duration=60, score=75, day_start=day_start),
+        _make_place("a1", "Bảo tàng Chăm", category="museum", tags=["explore"], duration=60, score=85, day_start=day_start),
+        _make_place("a2", "Cầu Rồng", category="tourist_attraction", tags=["explore"], duration=25, score=84, day_start=day_start),
+    ]
+    matrix = _full_matrix(beaches + others, "origin:dn", "DRIVE", day_start, first_leg_seconds=600)
+    days, _, _, _ = await schedule(beaches + others, prefs, set(), "origin:dn", _StaticRoutes(), matrix)
+    for d in days:
+        assert sum(1 for s in d.stops if venue_kind(s.place) == "beach") <= 1
+    assert sum(1 for d in days for s in d.stops if venue_kind(s.place) == "beach") <= 2
+
+    seen_queries: list[str] = []
+
+    class _FakeHTTP:
+        settings = type("S", (), {"goong_api_key": "", "goong_api_keys": [], "require_opening_hours": False})()
+
+        async def request(self, method, url, **kwargs):
+            params = kwargs.get("params") or {}
+            if "/Place/AutoComplete" in url:
+                seen_queries.append(params.get("input", ""))
+                return {"predictions": []}
+            return {"result": {}}
+
+    provider = GoongPlacesProvider(_FakeHTTP())
+    await provider.discover(["explore", "nature", "cafe", "sea", "music", "food"], prefs, destination=Location(lat=16.05, lng=108.2))
+    assert any("phở bún" in q.lower() for q in seen_queries)
+    assert any("nhà hàng" in q.lower() for q in seen_queries)
+
+
+def test_merge_patch_keeps_likes_out_of_must_visit():
+    from app.services.chat_llm import _merge_patch
+
+    base = ChatDraft()
+    liked = _merge_patch(
+        base,
+        {"region": "Huế", "mustVisit": ["Đại Nội", "chùa cổ", "ẩm thực Huế"]},
+        message="Đi Huế 2 ngày từ Huế bằng xe máy, thích Đại Nội, chùa cổ, cà phê muối và ẩm thực Huế",
+    )
+    assert liked.mustVisit == []
+    assert "Đại Nội" in liked.wishes
+    assert "ẩm thực Huế" in liked.wishes
+
+    forced = _merge_patch(
+        base,
+        {"region": "Huế", "mustVisit": ["Đại Nội"]},
+        message="Đi Huế 2 ngày, nhất định phải ghé Đại Nội",
+    )
+    assert forced.mustVisit == ["Đại Nội"]
+
+
+@pytest.mark.asyncio
+async def test_ai_matching_gemini_fallback_and_beach_cafe_temple_rules(monkeypatch):
+    import json
+    from app.domain.experience import venue_kind
+    from app.errors import PlannerError
+    from app.schemas import ExperienceDNA
+    from app.services import ai_matching
+
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    ong_lang = _make_place("ol", "Ong Lang Beach", category="tourism.attraction", tags=["explore"], day_start=day_start)
+    public_beach = _make_place("pb", "Bãi tắm cộng đồng", category="tourism.attraction", tags=["explore"], day_start=day_start)
+    coffee_seafood = _make_place("cf", "Góc Của Mây Coffee & Vintage Corner", category="catering.restaurant.seafood", tags=["seafood", "food"], day_start=day_start)
+    assert venue_kind(ong_lang) == "beach"
+    assert venue_kind(public_beach) == "beach"
+    assert venue_kind(coffee_seafood) == "cafe"
+
+    async def broken_groq(*args, **kwargs):
+        raise PlannerError("AI_OUTPUT_INVALID", "cut off", 502)
+
+    async def working_gemini(*args, **kwargs):
+        return json.dumps({
+            "items": [{
+                "id": "ol", "vibeScore": 90, "dietaryOk": True, "accessibilityOk": True,
+                "preferredTimeSlot": "morning", "activityWeight": 1, "visitDurationMinutes": 60,
+                "venueKind": "beach", "mealRole": "none", "touristRelevant": True, "reason": "Bãi biển đẹp",
+            }]
+        })
+
+    monkeypatch.setattr(ai_matching, "request_groq_json", broken_groq)
+    monkeypatch.setattr(ai_matching, "request_gemini_json", working_gemini)
+
+    class _DummyHTTP(ai_matching.ProviderHTTP):
+        def __init__(self):
+            self.settings = type("S", (), {"demo_provider": False, "groq_api_key": "g1", "gemini_api_key": "m1"})()
+
+    prefs = Preferences(
+        origin="origin:pq", region="Phú Quốc", startAt=day_start, days=1, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=3_000_000, travelers=2, pace="balanced",
+    )
+    dna = ExperienceDNA(scenes=[], mood=[], activityTags=["beach"], aestheticTags=[], unknowns=[], confidence=0.9, activities=[])
+    out = await ai_matching.semantic_match_places([ong_lang], dna, prefs, _DummyHTTP(), set())
+    assert out[0].aiMatchReason == "Bãi biển đẹp"
+    assert out[0].aiVenueKind == "beach"
+
+
+@pytest.mark.asyncio
+async def test_forced_dinner_slot_and_pharmacy_exclusion():
+    from app.domain.experience import venue_kind
+
+    day_start = datetime(2026, 12, 1, 7, 30, tzinfo=VN)
+    pharmacy = _make_place("ph1", "PHÒNG NAM DƯỢC TỊNH ĐỘ PHÚ QUỐC", category="establishment", tags=["shopping"], day_start=day_start)
+    assert venue_kind(pharmacy) is None
+
+    prefs = Preferences(
+        origin="origin:vt", region="Vũng Tàu", startAt=day_start, days=1, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=3_000_000, travelers=2, pace="relaxed",
+        wishes="tham quan nổi tiếng, hải sản",
+    )
+    places = [
+        _make_place(f"v{i}", f"Điểm tham quan {i}", category="tourist_attraction", tags=["explore"], duration=90, score=85 - i, day_start=day_start)
+        for i in range(1, 7)
+    ] + [
+        _make_place("lun1", "Cơm Niêu Hoa Sữa", category="restaurant", tags=["food"], duration=75, score=74, day_start=day_start),
+        _make_place("din1", "Hải sản Gành Hào", category="restaurant", tags=["food", "seafood"], duration=75, score=72, day_start=day_start),
+    ]
+    matrix = _full_matrix(places, "origin:vt", "DRIVE", day_start, first_leg_seconds=600)
+    days, _, _, _ = await schedule(places, prefs, set(), "origin:vt", _StaticRoutes(), matrix)
+    stops = days[0].stops
+    assert any(s.place.canonicalId in {"lun1", "din1"} and s.arriveAt.hour >= 18 for s in stops), [
+        (s.place.name, s.arriveAt.strftime("%H:%M")) for s in stops
+    ]
+
+
+@pytest.mark.asyncio
+async def test_no_evening_jump_while_daytime_stops_available():
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:pq", region="Phú Quốc", startAt=day_start, days=1, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=4_000_000, travelers=2, pace="balanced",
+        wishes="tham quan, chợ đêm, ăn uống",
+    )
+    places = [
+        _make_place("nm1", "Chợ đêm Phú Quốc", category="market", tags=["market"], duration=75, score=98, day_start=day_start),
+        _make_place("d1", "Suối Tranh", category="tourist_attraction", tags=["nature"], duration=90, score=78, day_start=day_start),
+        _make_place("d2", "Chùa Hộ Quốc", category="tourist_attraction", tags=["explore"], duration=90, score=77, day_start=day_start),
+        _make_place("d3", "Bãi Sao", category="beach", tags=["beach"], duration=90, score=76, day_start=day_start),
+        _make_place("din", "Nhà hàng Vịnh Xanh", category="restaurant", tags=["food"], duration=75, score=75, day_start=day_start),
+    ]
+    matrix = _full_matrix(places, "origin:pq", "DRIVE", day_start, first_leg_seconds=600)
+    days, _, _, _ = await schedule(places, prefs, set(), "origin:pq", _StaticRoutes(), matrix)
+    stops = days[0].stops
+    daytime_stops = [s for s in stops if s.place.canonicalId in {"d1", "d2", "d3"}]
+    assert len(daytime_stops) >= 2
+    assert all(s.arriveAt.hour < 18 for s in daytime_stops), [(s.place.name, s.arriveAt.strftime("%H:%M")) for s in stops]
+    assert any(s.place.canonicalId == "nm1" and s.arriveAt.hour >= 18 for s in stops)
+
+
+@pytest.mark.asyncio
+async def test_short_origin_edit_never_returns_out_of_scope(monkeypatch):
+    from app.config import Settings
+    from app.services import chat_llm
+
+    async def fake_llm(request, settings):
+        return {"inScope": False, "draftPatch": {}, "reply": "OUT_OF_SCOPE", "suggestions": []}
+
+    monkeypatch.setattr(chat_llm, "_call_chat_llm", fake_llm)
+    req = ChatRequest(
+        message="từ hà nội",
+        draft=ChatDraft(origin="Đà Nẵng", region="Đà Nẵng", days=2, budgetVnd=3_000_000, travelers=2),
+    )
+    res = await chat_llm.chat_with_llm(req, Settings(demo_provider=False, chat_provider="gemini"), client_ip="test-ip")
+    assert res["reply"] != chat_llm.OUT_OF_SCOPE_REPLY
+    assert "hà nội" in (res["draft"].get("origin") or "").lower()

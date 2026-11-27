@@ -37,7 +37,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="VIBE2VN", version="0.1.0", lifespan=lifespan, description="Chat + operational trip planner. Stateless, no database.")
-app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-Admin-Token"])
 
 
 @app.exception_handler(PlannerError)
@@ -45,12 +45,51 @@ async def planner_error(request, exc):
     logging.getLogger("uvicorn.error").warning(
         "PlannerError %s (%s): %s | cause=%r", exc.code, exc.status, exc.message, exc.__cause__,
     )
-    return JSONResponse({"error": {"code": exc.code, "message": exc.message, "details": exc.details}}, status_code=exc.status)
+    return JSONResponse(
+        {
+            "error": {
+                "code": exc.code,
+                "message": exc.message,
+                "details": exc.details,
+                "retryable": exc.retryable,
+                "actionHint": exc.action_hint,
+            }
+        },
+        status_code=exc.status,
+    )
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request, exc):
-    return JSONResponse({"error": {"code": "INVALID_REQUEST", "message": "Điều kiện đầu vào chưa hợp lệ.", "details": [{"field": ".".join(map(str, e["loc"])), "message": e["msg"]} for e in exc.errors()]}}, status_code=422)
+    return JSONResponse(
+        {
+            "error": {
+                "code": "INVALID_REQUEST",
+                "message": "Điều kiện đầu vào chưa hợp lệ.",
+                "details": [{"field": ".".join(map(str, e["loc"])), "message": e["msg"]} for e in exc.errors()],
+                "retryable": False,
+                "actionHint": "Kiểm tra lại thông tin chuyến đi rồi gửi lại.",
+            }
+        },
+        status_code=422,
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request, exc):
+    logging.getLogger("uvicorn.error").exception("Unhandled server error on %s", request.url.path)
+    return JSONResponse(
+        {
+            "error": {
+                "code": "INTERNAL_ERROR",
+                "message": "Máy chủ gặp sự cố tạm thời khi xử lý yêu cầu.",
+                "details": [],
+                "retryable": True,
+                "actionHint": "Bấm Thử lại sau vài giây.",
+            }
+        },
+        status_code=500,
+    )
 
 
 @app.middleware("http")

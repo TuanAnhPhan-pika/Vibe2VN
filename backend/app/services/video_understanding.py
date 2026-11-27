@@ -4,7 +4,7 @@ from pathlib import Path
 from app.errors import PlannerError
 from app.providers.demo import demo_dna
 from app.providers.http import ProviderHTTP
-from app.providers.video_source import MAX_VIDEO_BYTES, VIDEO_TYPES, download_video, parse_video_url, video_platform
+from app.providers.video_source import MAX_VIDEO_BYTES, VIDEO_TYPES, download_video, fetch_social_oembed, parse_video_url, video_platform
 from app.schemas import MAX_VIDEO_SECONDS, ExperienceDNA, VideoActivity, VideoSource
 from app.services.ai_vision import VISION_INSTRUCTIONS, analyze_frames, dna_schema, parse_dna
 from app.services.experience_grouping import add_groups
@@ -108,17 +108,35 @@ async def understand_video(
     kind = "connector" if platform else "direct_url" if url else "upload" if upload else "demo"
     if settings.demo_provider:
         if not use_demo and upload is None and url is None:
-            effective_wishes = wishes.strip() or f"Khám phá điểm nổi bật, ẩm thực địa phương và cà phê tại {region or 'điểm đến'}"
+            effective_wishes = wishes.strip() or f"Tham quan các địa điểm lớn nổi bật, di tích lịch sử văn hóa và ẩm thực địa phương tại {region or 'điểm đến'}"
             status = "live" if wishes.strip() else "fixture"
             return _fallback_dna_from_wishes(effective_wishes, region, day_end_hour), VideoSource(kind="wishes", status=status, provider="Yêu cầu chat")
         return demo_dna(), VideoSource(kind=kind, status="fixture", provider=platform)
     if upload is None and url is None:
-        effective_wishes = wishes.strip() or f"Khám phá điểm nổi bật, ẩm thực địa phương và cà phê tại {region or 'điểm đến'}"
+        effective_wishes = wishes.strip() or f"Tham quan các địa điểm lớn nổi bật, di tích lịch sử văn hóa và ẩm thực địa phương tại {region or 'điểm đến'}"
         dna = await analyze_wishes_to_dna(effective_wishes, region, day_end_hour, http)
         return dna, VideoSource(kind="wishes", status="live", provider="Yêu cầu chat")
     youtube_direct = settings.vision_provider == "gemini" and platform == "YouTube"
     if platform and not youtube_direct and not settings.video_connector_url:
-        raise PlannerError("VIDEO_CONNECTOR_REQUIRED", f"Cần connector {platform} được cấp quyền hoặc tệp video gốc.", 422)
+        meta = await fetch_social_oembed(url, platform, settings)
+        if meta:
+            parts = [
+                f"Nguồn video {platform} công khai:",
+                f"Tiêu đề/caption: {meta['title']}" if meta.get("title") else "",
+                f"Tác giả: {meta['author']}" if meta.get("author") else "",
+                f"Mong muốn thêm của khách: {wishes.strip()}" if wishes.strip() else "",
+            ]
+            combined = " · ".join(p for p in parts if p)
+            dna = await analyze_wishes_to_dna(combined, region, day_end_hour, http)
+            note = f"Phân tích từ metadata công khai (oEmbed) của {platform} — tải tệp MP4 lên nếu muốn AI xem từng khung hình."
+            dna = dna.model_copy(update={"unknowns": [note, *(u for u in dna.unknowns if u != note)]})
+            return dna, VideoSource(kind="social_oembed", status="live", provider=f"{platform} · Metadata công khai")
+        raise PlannerError(
+            "VIDEO_CONNECTOR_REQUIRED",
+            f"Chưa có connector được cấp quyền cho link {platform}.",
+            422,
+            action_hint=f"Bạn có thể tải tệp video {platform} (MP4/MOV) lên trực tiếp hoặc mô tả ngắn điều bạn thích trong khung chat.",
+        )
     vision = "gemini" if youtube_direct else settings.frame_provider
     variable = f"{vision.upper()}_API_KEY"
     if not getattr(settings, variable.lower()):

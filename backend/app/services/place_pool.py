@@ -38,6 +38,7 @@ GENERIC_ACTIVITY_PHRASES = {
     "hai san", "ca phe", "cafe", "tam bien", "di dao", "mua sam",
     "an uong", "mon an", "bua trua", "bua toi", "bua sang", "bua chinh",
     "an nhe", "do uong", "quan an", "nha hang", "khach san", "resort",
+    "dac san", "dac san dia phuong",
 }
 
 
@@ -70,11 +71,15 @@ def experience_queries(tags, region, dna=None):
     for tag in tags:
         if tag in SEARCH_TERMS and SEARCH_TERMS[tag] not in terms:
             terms.append(SEARCH_TERMS[tag])
-        if len(terms) >= 6:
+        if len(terms) >= 5:
             break
     if len(terms) < 2:
         terms.extend(term for term in ("điểm tham quan", "quán ăn địa phương") if term not in terms)
-    return [f"{term} {region}" for term in terms[:6]]
+    terms = terms[:5]
+    for meal_term in ("quán ăn sáng phở bún bánh mì", "quán ăn nhà hàng ngon"):
+        if meal_term not in terms:
+            terms.append(meal_term)
+    return [f"{term} {region}" for term in terms[:7]]
 
 
 def resolve_locked(names, candidates):

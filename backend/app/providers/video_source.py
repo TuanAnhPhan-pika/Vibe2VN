@@ -13,7 +13,7 @@ VIDEO_TYPES = {"video/mp4", "video/webm", "video/quicktime"}
 PLATFORMS = {
     "YouTube": ("youtube.com", "youtu.be", "youtube-nocookie.com"),
     "TikTok": ("tiktok.com",),
-    "Instagram": ("instagram.com",),
+    "Instagram": ("instagram.com", "instagr.am"),
     "Facebook": ("facebook.com", "fb.watch", "fb.com"),
 }
 
@@ -98,6 +98,36 @@ async def download_video(url: httpx.URL, path: Path, settings: Settings) -> str 
     except (httpx.HTTPError, TimeoutError) as exc:
         raise PlannerError("VIDEO_URL_UNREACHABLE", "Không tải được video qua mạng trong thời gian cho phép.", 504) from exc
     raise PlannerError("VIDEO_REDIRECT_LIMIT", "Link video chuyển hướng quá nhiều lần.", 422)
+
+
+async def fetch_social_oembed(url: httpx.URL, platform: str, settings: Settings) -> dict | None:
+    """Fetch official public oEmbed metadata for supported social platforms without HTML scraping."""
+    if platform != "TikTok":
+        return None
+    try:
+        async with httpx.AsyncClient(
+            timeout=min(6.0, settings.provider_timeout_seconds),
+            trust_env=False,
+            follow_redirects=True,
+        ) as client:
+            res = await client.get(
+                "https://www.tiktok.com/oembed",
+                params={"url": str(url)},
+                headers={"Accept": "application/json"},
+            )
+            if res.status_code != 200:
+                return None
+            payload = res.json()
+    except (httpx.HTTPError, ValueError, TimeoutError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    title = str(payload.get("title") or "").strip()
+    author = str(payload.get("author_name") or "").strip()
+    thumb = str(payload.get("thumbnail_url") or "").strip()
+    if not title and not author:
+        return None
+    return {"title": title, "author": author, "thumbnailUrl": thumb or None}
 
 
 async def download_public_video(client, url, addresses, headers, path):

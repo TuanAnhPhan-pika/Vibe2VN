@@ -105,17 +105,61 @@ NON_TOURIST_CATEGORIES = (
 )
 NON_TOURIST_NAMES = (
     "cua hang hoa", "shop hoa", "tiem hoa", "hoa tuoi", "dien hoa",
-    "nha thuoc", "hieu thuoc", "cay xang", "vat lieu xay dung", "sua xe", "rua xe", "cam do",
+    "nha thuoc", "hieu thuoc", "phong nam duoc", "nam duoc", "dong y", "duoc pham", "phong kham", "nha khoa", "tram y te", "co so y te",
+    "cay xang", "vat lieu xay dung", "sua xe", "rua xe", "cam do",
     "tap hoa", "bach hoa", "cua hang tien loi", "cong ty", "tnhh", "doanh nghiep",
     "van phong", "chi nhanh", "nha nghi", "khach san", "buu dien", "ngan hang", "benh vien", "truong hoc",
 )
 
 
+_SOUVENIR_NAME_RE = re.compile(
+    r"\b(cua hang dac san|mua sam dac san|dac san ngon la|dac san da lat|qua luu niem|qua tang|sieu thi dac san|dalavi|huong da|trung tam mua sam|shop qua|cua hang qua)\b"
+)
+_FOOD_NAME_RE = re.compile(
+    r"\b(quan|nha hang|com|pho|bun|lau|nuong|banh|nem|oc|hai san|ga|vit|bo|chao|mi|hu tieu|bep|tiem an|am thuc)\b"
+)
+_CAFE_NAME_RE = re.compile(r"\b(ca phe|cafe|coffee|tra sua|tiem banh|bakery)\b")
+_BEACH_NAME_RE = re.compile(
+    r"\b(bai bien|bai tam|beach|bai truong|bai sao|bai dai|bai khem|bai ong lang|bai cat vang|bai non nuoc|bai my khe)\b"
+)
+_TEMPLE_NAME_RE = re.compile(r"\b(chua|thien vien|den tho|nha tho|pagoda|temple)\b")
+_PARK_NAME_RE = re.compile(r"\b(cong vien|park)\b")
+_AMUSEMENT_PARK_RE = re.compile(r"\b(cong vien nuoc|cong vien giai tri|cong vien chu de|water park|theme park)\b")
+_BRAND_BRANCH_RE = re.compile(r"\s*(?:-|–|\||\(|\bchi nhanh\b|\bco so\b|\bcn\b|\bcs\b).*$")
+
+
+def brand_key(name: str) -> str:
+    """Normalize a place name to its core brand stem to deduplicate multi-branch chains."""
+    stem = _BRAND_BRANCH_RE.sub("", plain(name)).strip()
+    stem = re.sub(r"^(?:doi dien diem du lich|diem tham quan du lich|diem du lich|cong)\s+", "", stem).strip()
+    stem = re.sub(r"\bbai tam bien\b", "bai bien", stem)
+    stem = re.sub(r"\bbai tam\b", "bai bien", stem)
+    return " ".join(stem.split()[:4])
+
+
+def is_temple_place(place) -> bool:
+    return bool(_TEMPLE_NAME_RE.search(plain(place.name))) or place.category.lower() in {"place_of_worship", "religion.place_of_worship"}
+
+
 def venue_kind(place):
     category = place.category.lower()
-    if category.startswith(NON_TOURIST_CATEGORIES) or any(term in plain(place.name) for term in NON_TOURIST_NAMES):
+    name_plain = plain(place.name)
+    if category.startswith(NON_TOURIST_CATEGORIES) or any(term in name_plain for term in NON_TOURIST_NAMES):
         return None
+    if _SOUVENIR_NAME_RE.search(name_plain) or ("dac san" in name_plain and not _FOOD_NAME_RE.search(name_plain)):
+        return "shopping"
     tags = set(place.tags)
+    ai_kind = getattr(place, "aiVenueKind", None)
+    if ai_kind == "restaurant":
+        return "seafood" if "seafood" in tags else "restaurant"
+    if ai_kind in {"cafe", "park", "market", "shopping", "beach"}:
+        return ai_kind
+    if ai_kind in {"attraction", "nightlife"}:
+        return None
+    if _CAFE_NAME_RE.search(name_plain) and not re.search(r"\b(hai san|nha hang|quan an|lau|nuong|com )\b", name_plain):
+        return "cafe"
+    if _BEACH_NAME_RE.search(name_plain):
+        return "beach"
     for kind in ("market", "seafood", "shopping", "beach"):
         if kind in tags:
             return kind
@@ -123,6 +167,8 @@ def venue_kind(place):
         return "beach" if category == "beach" else "seafood"
     if category in {"cafe", "coffee_shop"} or "cafe" in tags:
         return "cafe"
+    if (category in {"park", "leisure.park"} or _PARK_NAME_RE.search(name_plain)) and not _AMUSEMENT_PARK_RE.search(name_plain):
+        return "park"
     if category in {"commercial.supermarket", "commercial.gift_and_souvenir", "commercial.shopping_mall", "commercial.food_and_drink.seafood", "store", "supermarket", "shopping_mall"}:
         return "shopping"
     if category.startswith(("catering.restaurant", "restaurant")) or "food" in tags:

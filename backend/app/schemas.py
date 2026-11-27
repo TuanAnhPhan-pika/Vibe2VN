@@ -46,6 +46,17 @@ class TripDistance(Schema):
     source: str
 
 
+PaceMode = Literal["relaxed", "balanced", "packed"]
+SessionName = Literal["morning", "afternoon", "evening"]
+TimeSlotName = Literal["early_morning", "morning", "lunch", "afternoon", "sunset", "evening", "night", "any"]
+
+
+class PartyComposition(Schema):
+    adults: int = Field(default=2, ge=0, le=20)
+    children: int = Field(default=0, ge=0, le=20)
+    seniors: int = Field(default=0, ge=0, le=20)
+
+
 class Weights(Schema):
     vibe: int = Field(default=45, ge=0, le=100)
     price: int = Field(default=15, ge=0, le=100)
@@ -73,11 +84,36 @@ class Preferences(Schema):
     budgetVnd: int = Field(default=1500000, gt=0, le=1000000000)
     budgetHard: bool = False
     travelers: int = Field(default=2, ge=1, le=20)
+    partyComposition: PartyComposition | None = None
+    pace: PaceMode = "balanced"
+    stopsPerDay: list[int | None] | None = None
+    activeSessions: list[SessionName] = Field(default_factory=lambda: ["morning", "afternoon", "evening"])
+    dietaryConstraints: list[str] = Field(default_factory=list, max_length=12)
+    accessibilityNotes: list[str] = Field(default_factory=list, max_length=12)
     weights: Weights = Field(default_factory=Weights)
     wishes: str = Field(default="", max_length=2000)
     mustVisit: list[str] = Field(default_factory=list, max_length=8)
     avoid: list[str] = Field(default_factory=list, max_length=20)
     useDemoVideo: bool = False
+
+    @field_validator("dietaryConstraints", "accessibilityNotes")
+    @classmethod
+    def sanitize_short_notes(cls, value):
+        cleaned = []
+        for item in value:
+            text = " ".join(str(item).split()).strip()[:40]
+            if text and text not in cleaned:
+                cleaned.append(text)
+        return cleaned
+
+    @field_validator("stopsPerDay")
+    @classmethod
+    def valid_stops_per_day(cls, value):
+        if value is not None:
+            for item in value:
+                if item is not None and (item < 3 or item > 10):
+                    raise ValueError("Số địa điểm mỗi ngày phải từ 3 đến 10.")
+        return value
 
     @field_validator("startAt")
     @classmethod
@@ -151,7 +187,7 @@ class GroupOffer(Schema):
 
 
 class VideoSource(Schema):
-    kind: Literal["upload", "direct_url", "youtube", "connector", "demo", "wishes"]
+    kind: Literal["upload", "direct_url", "youtube", "connector", "social_oembed", "demo", "wishes"]
     status: Literal["live", "fixture"]
     provider: str | None = None
 
@@ -256,6 +292,11 @@ class Place(Schema):
     touristQuality: float | None = Field(default=None, ge=0, le=10)
     activityMatches: list[ActivityMatch] = Field(default_factory=list)
     groupOffer: GroupOffer | None = None
+    preferredTimeSlot: TimeSlotName | None = None
+    activityWeight: int = Field(default=1, ge=1, le=3)
+    aiMatchReason: str | None = None
+    aiVenueKind: Literal["restaurant", "cafe", "attraction", "park", "market", "shopping", "nightlife", "beach"] | None = None
+    mealRole: Literal["breakfast", "lunch", "dinner", "all_meals", "snack", "none"] | None = None
 
 
 class RouteLeg(Schema):
@@ -439,6 +480,12 @@ class ChatDraft(Schema):
     maxOneWayKm: float | None = Field(default=None, gt=0, le=MAX_ROAD_KM)
     budgetVnd: int | None = Field(default=None, gt=0, le=1000000000)
     travelers: int | None = Field(default=None, ge=1, le=20)
+    partyComposition: PartyComposition | None = None
+    pace: PaceMode = "balanced"
+    stopsPerDay: list[int | None] | None = None
+    activeSessions: list[SessionName] = Field(default_factory=lambda: ["morning", "afternoon", "evening"])
+    dietaryConstraints: list[str] = Field(default_factory=list, max_length=12)
+    accessibilityNotes: list[str] = Field(default_factory=list, max_length=12)
     wishes: str = Field(default="", max_length=2000)
     mustVisit: list[str] = Field(default_factory=list, max_length=8)
     avoid: list[str] = Field(default_factory=list, max_length=20)
@@ -447,6 +494,16 @@ class ChatDraft(Schema):
     useDemoVideo: bool = False
     dayEndHour: int = Field(default=22, ge=12, le=26)
     vibeMode: VibeMode = "balanced"
+
+    @field_validator("dietaryConstraints", "accessibilityNotes")
+    @classmethod
+    def sanitize_draft_short_notes(cls, value):
+        cleaned = []
+        for item in value:
+            text = " ".join(str(item).split()).strip()[:40]
+            if text and text not in cleaned:
+                cleaned.append(text)
+        return cleaned
 
     @field_validator("startAt")
     @classmethod

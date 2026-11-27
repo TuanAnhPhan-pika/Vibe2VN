@@ -41,7 +41,8 @@ EXCLUDED_TYPES = {
 
 EXCLUDED_NAME_TERMS = (
     "cua hang hoa", "shop hoa", "tiem hoa", "hoa tuoi", "dien hoa",
-    "nha thuoc", "hieu thuoc", "cay xang", "vat lieu xay dung", "sua xe", "rua xe", "cam do",
+    "nha thuoc", "hieu thuoc", "phong nam duoc", "nam duoc", "dong y", "duoc pham", "phong kham", "nha khoa", "tram y te", "co so y te",
+    "cay xang", "vat lieu xay dung", "sua xe", "rua xe", "cam do",
     "tap hoa", "bach hoa", "cua hang tien loi", "cong ty", "tnhh", "doanh nghiep",
     "van phong", "chi nhanh", "nha nghi", "khach san", "homestay", "villa", "resort",
     "ngan hang", "benh vien", "phong kham", "truong hoc", "ubnd", "buu dien", "so giao thong",
@@ -108,6 +109,19 @@ def _default_windows(prefs: Preferences, *, public_beach: bool = False, evening_
     return windows, ("PUBLIC_ACCESS" if public_beach else "MISSING")
 
 
+def _clean_goong_address(raw: str | None) -> str:
+    if not raw:
+        return ""
+    cleaned = re.sub(
+        r"^(?:địa điểm không tên|unnamed road|road|đường không tên)\s*,\s*",
+        "",
+        raw.strip(),
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"^(?:road|đường không tên)\s*,\s*", "", cleaned.strip(), flags=re.IGNORECASE)
+    return cleaned.strip(" ,")
+
+
 def _normalize_detail(result: dict, prefs: Preferences, *, requested_id: str | None = None) -> Place | None:
     identifier = requested_id or result.get("place_id")
     name = result.get("name") or result.get("formatted_address")
@@ -125,7 +139,7 @@ def _normalize_detail(result: dict, prefs: Preferences, *, requested_id: str | N
         or (region_plain and name_plain in {region_plain, f"thanh pho {region_plain}"})
     ):
         return None
-    address = result.get("formatted_address") or ""
+    address = _clean_goong_address(result.get("formatted_address"))
     tags, category = _infer_tags_and_category(name, types)
     if requested_id is None and not tags:
         return None
@@ -177,8 +191,11 @@ async def goong_request(http, path: str, params: dict) -> dict:
             pass
     ordered = ordered_keys("goong", keys) if is_live else keys
     last_error: PlannerError | None = None
+    retried_once = False
     async with sem:
-        for idx, key in enumerate(ordered):
+        idx = 0
+        while idx < len(ordered):
+            key = ordered[idx]
             try:
                 res = await http.request(
                     "GET", API + path, retry_rate_limited=False, params={**params, "api_key": key},
@@ -192,7 +209,12 @@ async def goong_request(http, path: str, params: dict) -> dict:
                 if is_live and status in (401, 403, 429):
                     cooldown = 900.0 if status in (401, 403) else 45.0
                     mark_cooldown("goong", key, cooldown)
-                if status in (401, 403, 429) and idx + 1 < len(ordered):
+                if status in (400, 401, 403, 429, 500, 502, 503) and idx + 1 < len(ordered):
+                    idx += 1
+                    continue
+                if is_live and not retried_once and status in (400, 429, 502, 503):
+                    retried_once = True
+                    await asyncio.sleep(0.4)
                     continue
                 raise
     raise last_error or PlannerError("PROVIDER_ERROR", "Goong không phản hồi.", 502)
@@ -306,7 +328,7 @@ class GoongPlacesProvider:
         for item in (payload.get("results") or [])[:3]:
             pid = item.get("place_id")
             loc = (item.get("geometry") or {}).get("location") or {}
-            address = item.get("formatted_address") or query
+            address = _clean_goong_address(item.get("formatted_address")) or query
             if not pid or loc.get("lat") is None or loc.get("lng") is None:
                 continue
             place = Place(
@@ -338,24 +360,38 @@ class GoongPlacesProvider:
         region_plain = plain(prefs.region)
 
         queries: list[str] = []
-        for comp in compositional_search_queries(dna, limit=6):
+        wishes_plain = plain(prefs.wishes)
+        skip_all_meals = "bo an" in wishes_plain or "khong an" in wishes_plain
+        for comp in compositional_search_queries(dna, limit=4):
             q = f"{comp} {prefs.region}"
             if q not in queries:
                 queries.append(q)
-        wishes_plain = plain(prefs.wishes)
-        wants_nightlife = prefs.dayEndHour >= 22 or any(
+        if not skip_all_meals:
+            for meal_q in (
+                f"phở bún {prefs.region}",
+                f"quán ăn sáng {prefs.region}",
+                f"nhà hàng {prefs.region}",
+                f"quán ăn {prefs.region}",
+            ):
+                if meal_q not in queries:
+                    queries.append(meal_q)
+        explicit_nightlife = any(
             kw in wishes_plain for kw in ("dem", "khuya", "bar", "pub", "lounge", "nhac song", "cho dem", "rooftop")
         )
-        if wants_nightlife:
+        if explicit_nightlife:
             for night_q in (f"chợ đêm {prefs.region}", f"acoustic bar lounge {prefs.region}", f"ăn đêm {prefs.region}"):
                 if night_q not in queries:
                     queries.append(night_q)
+        elif prefs.dayEndHour >= 22:
+            night_q = f"chợ đêm {prefs.region}"
+            if night_q not in queries:
+                queries.append(night_q)
         for tag in tags:
             if tag in SEARCH_TERMS:
                 q = f"{SEARCH_TERMS[tag]} {prefs.region}"
                 if q not in queries:
                     queries.append(q)
-            if len(queries) >= 8:
+            if len(queries) >= 10:
                 break
         for phrase in activity_phrases(dna, limit=2):
             q = f"{phrase} {prefs.region}"
@@ -365,14 +401,14 @@ class GoongPlacesProvider:
             for fallback in (f"quán ăn ngon {prefs.region}", f"quán cà phê {prefs.region}", f"điểm du lịch {prefs.region}"):
                 if fallback not in queries:
                     queries.append(fallback)
-        queries = queries[:8]
+        queries = queries[:10]
 
         async def autocomplete(q: str):
             return await self._autocomplete({
                 "input": q,
                 "location": f"{destination.lat},{destination.lng}",
                 "radius": 30,
-                "limit": 8,
+                "limit": 10,
             })
 
         ac_results = await asyncio.gather(*(autocomplete(q) for q in queries), return_exceptions=True)
@@ -410,15 +446,16 @@ class GoongPlacesProvider:
             if bucket:
                 per_query.append(bucket)
 
+        max_candidates = min(36, max(24, prefs.days * 14))
         candidate_ids: list[str] = []
         max_len = max((len(b) for b in per_query), default=0)
         for idx in range(max_len):
             for bucket in per_query:
                 if idx < len(bucket):
                     candidate_ids.append(bucket[idx])
-                    if len(candidate_ids) >= 16:
+                    if len(candidate_ids) >= max_candidates:
                         break
-            if len(candidate_ids) >= 16:
+            if len(candidate_ids) >= max_candidates:
                 break
 
         if not candidate_ids:

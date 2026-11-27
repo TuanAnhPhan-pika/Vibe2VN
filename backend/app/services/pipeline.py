@@ -20,6 +20,7 @@ from app.providers.serpapi_places import ATTRIBUTION as SERPAPI_ATTRIBUTION, PHO
 from app.providers.viator import ViatorProvider
 from app.schemas import ExperienceDNA, Plan, Preferences, Source, Totals
 from app.services.affiliate import build_affiliate_offers, build_timeline_milestones, search_stay_suggestions
+from app.services.ai_matching import semantic_match_places
 from app.services.intent_parser import parse_wishes
 from app.services.group_offers import gather_group_offers
 from app.services.place_pool import PlaceDataPool, resolve_locked
@@ -129,7 +130,14 @@ class Pipeline:
                 if p.canonicalId in locked or p.touristQuality is None or p.touristQuality >= 3.5
             ]
         ranked = rank(pool, dna, prefs, intent.soft_tags, preliminary=preliminary)  # E
-        shortlist_limit = min(24, max(self.settings.top_n, prefs.days * 6 + 2))
+        pace_units = {"relaxed": 6, "balanced": 7, "packed": 8}.get(prefs.pace, 7)
+        target_units = sum(
+            (x if x is not None else pace_units)
+            for x in (prefs.stopsPerDay[:prefs.days] if prefs.stopsPerDay else [])
+        ) or pace_units * prefs.days
+        if prefs.stopsPerDay and len(prefs.stopsPerDay) < prefs.days:
+            target_units += pace_units * (prefs.days - len(prefs.stopsPerDay))
+        shortlist_limit = min(32, max(self.settings.top_n, target_units * 2, prefs.days * 6 + 2))
         selected = shortlist(
             ranked, locked, shortlist_limit if place_ids is None else None,
             prefer_known_hours=preliminary and self.settings.require_opening_hours, dna=dna if preliminary else None,
@@ -150,6 +158,7 @@ class Pipeline:
             warnings.extend(budget_warnings)
             await tag_places_with_ai(selected, prefs.region, self.http)
             selected = rank(selected, dna, prefs, intent.soft_tags)
+        selected = await semantic_match_places(selected, dna, prefs, self.http, locked)
         if not selected and (prefs.tripEnd == "origin" or package_locks):
             if prefs.budgetHard and any(w.startswith("Loại ") for w in warnings):
                 raise PlannerError("NO_ALLOWED_PLACES", "Không có địa điểm nào có giá xác minh nằm trong ngân sách cứng. Hãy tắt ngân sách cứng hoặc tăng ngân sách.")
