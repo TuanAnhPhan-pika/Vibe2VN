@@ -116,9 +116,9 @@ export default function AdminConfig() {
   }
 
   return (
-    <div style={{ minHeight: '100vh', background: '#f8fafc', color: '#0f172a', padding: '24px 16px', fontFamily: 'IBM Plex Sans, sans-serif' }}>
-      <div style={{ maxWidth: 820, margin: '0 auto', display: 'grid', gap: 16 }}>
-        <header style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, background: '#fff', border: '1px solid #e2e8f0', borderRadius: 16, padding: '18px 20px' }}>
+    <div style={{ height: '100dvh', overflowY: 'auto', WebkitOverflowScrolling: 'touch', overscrollBehavior: 'contain', background: '#f8fafc', color: '#0f172a', padding: '16px 12px 56px', fontFamily: 'IBM Plex Sans, sans-serif' }}>
+      <div style={{ maxWidth: 820, margin: '0 auto', display: 'grid', gap: 14 }}>
+        <header style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, background: '#fff', border: '1px solid #e2e8f0', borderRadius: 16, padding: '16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <Settings2 size={24} color="#0f766e" />
             <div>
@@ -294,12 +294,12 @@ export default function AdminConfig() {
                 <div style={{ fontWeight: 600, fontSize: 15 }}>Trạng thái /api/providers/status</div>
                 <div style={{ display: 'grid', gap: 8 }}>
                   {providers.providers.map(item => (
-                    <div key={item.provider} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '8px 12px', borderRadius: 10, background: '#f8fafc', fontSize: 13 }}>
-                      <div>
+                    <div key={item.provider} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '10px 12px', borderRadius: 10, background: '#f8fafc', fontSize: 13 }}>
+                      <div style={{ minWidth: 0, flex: '1 1 200px', overflowWrap: 'anywhere' }}>
                         <strong>{item.provider}</strong>
                         <span style={{ color: '#475569', marginLeft: 8 }}>{item.message}</span>
                       </div>
-                      <span style={{ padding: '3px 8px', borderRadius: 999, fontSize: 12, fontWeight: 600, background: item.status === 'unavailable' || item.status === 'missing_key' ? '#fee2e2' : '#dcfce7', color: item.status === 'unavailable' || item.status === 'missing_key' ? '#991b1b' : '#166534' }}>
+                      <span style={{ padding: '3px 8px', borderRadius: 999, fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', background: item.status === 'unavailable' || item.status === 'missing_key' ? '#fee2e2' : '#dcfce7', color: item.status === 'unavailable' || item.status === 'missing_key' ? '#991b1b' : '#166534' }}>
                         {item.status}
                       </span>
                     </div>
