@@ -86,7 +86,9 @@ function stopPrice(place: Place): string | null {
 }
 
 function googleMapsSearch(place: Place) {
-  const matchedUrl = place.sources.find(source => source.url && ['serpapi_maps_rating', 'serpapi_maps_reviews'].includes(source.provider))?.url
+  const matchedUrl = place.sources.find(source => source.url && [
+    'serpapi_maps_rating', 'serpapi_maps_reviews', 'serper_maps_rating', 'serper_maps_reviews',
+  ].includes(source.provider))?.url
   if (matchedUrl) return matchedUrl
 
   const address = placeAddress(place)
@@ -99,7 +101,9 @@ function StopEvidence({ place, weights, activities, budgetHard }: { place: Place
   const totalWeight = weightKeys.reduce((total, key) => total + weights[key], 0)
   const priceSource = place.sources.find(source => source.provider === place.price.source)
   const menuSource = place.sources.find(source => source.provider === 'place_website_price')
-  const ratingSource = place.sources.find(source => ['serpapi_maps_rating', 'brave_place_rating', 'place_website_rating'].includes(source.provider))
+  const ratingSource = place.sources.find(source => [
+    'serpapi_maps_rating', 'serper_maps_rating', 'brave_place_rating', 'place_website_rating',
+  ].includes(source.provider))
   const reported = place.reportedSpend
   const reportedSource = place.sources.find(source => source.provider === reported?.source)
   const packageOffer = place.groupOffer

@@ -16,7 +16,8 @@ from app.providers.goong_places import ATTRIBUTION as GOONG_ATTRIBUTION, GoongPl
 from app.providers.goong_routes import GoongRoutesProvider
 from app.providers.http import ProviderHTTP
 from app.providers.place_evidence import PlaceEvidence
-from app.providers.serpapi_places import ATTRIBUTION as SERPAPI_ATTRIBUTION, PHOTO_SOURCE, SerpApiPlaces
+from app.providers.serpapi_places import SerpApiPlaces
+from app.providers.serper_places import SerperPlaces
 from app.providers.viator import ViatorProvider
 from app.schemas import ExperienceDNA, Plan, Preferences, Source, Totals
 from app.services.affiliate import build_affiliate_offers, build_timeline_milestones, search_stay_suggestions
@@ -47,8 +48,9 @@ class Pipeline:
             routes = GoogleRoutesProvider(self.http)
         self.routes = demo if settings.demo_provider else routes
         self.geo = GeoFilter(settings, places, demo, self.routes)
+        serp_places = SerperPlaces(self.http) if settings.serp_provider == "serper" else SerpApiPlaces(self.http)
         self.place_pool = PlaceDataPool(
-            settings, places, demo, FoodyProvider(settings, self.http), PlaceEvidence(self.http), SerpApiPlaces(self.http),
+            settings, places, demo, FoodyProvider(settings, self.http), PlaceEvidence(self.http), serp_places,
         )
         self.viator = ViatorProvider(self.http)
 
@@ -221,8 +223,9 @@ class Pipeline:
         )
         source_map["routing"] = Source(provider=route_provider, fetchedAt=now, status=route_status, attribution=attribution)
         if await self.place_pool.serpapi.photos((stop.place for day in days for stop in day.stops), prefs.region):
-            source_map[PHOTO_SOURCE] = Source(provider=PHOTO_SOURCE, fetchedAt=now, status="live",
-                                              attribution=SERPAPI_ATTRIBUTION)
+            photo_src = self.place_pool.serpapi.photo_source
+            source_map[photo_src] = Source(provider=photo_src, fetchedAt=now, status="live",
+                                           attribution=self.place_pool.serpapi.attribution)
         provisional = any(s.place.openingHoursQuality != "CURRENT_NEXT_7_DAYS" for d in days for s in d.stops)
         feasibility = (
             "MOCK" if self.settings.demo_provider else

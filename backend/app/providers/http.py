@@ -15,6 +15,7 @@ PROVIDER_NAMES = {
     "api.openai.com": "OpenAI",
     "api.groq.com": "Groq",
     "serpapi.com": "SerpApi",
+    "google.serper.dev": "Serper",
     "api.search.brave.com": "Brave Search",
     "api.viator.com": "Viator",
 }

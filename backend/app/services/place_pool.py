@@ -173,7 +173,7 @@ class PlaceDataPool:
         search_center = destination or origin.location
         if self.settings.map_provider == "geoapify":
             geo_task = self.places.discover(tags, prefs, dna=dna)
-            if self.settings.serpapi_api_key:
+            if self.settings.serp_configured:
                 results, serp_places = await asyncio.gather(
                     geo_task, self.serpapi.discover(dna, tags, prefs, search_center),
                 )
@@ -181,8 +181,7 @@ class PlaceDataPool:
                 results, serp_places = await geo_task, []
         elif self.settings.map_provider == "goong":
             goong_task = self.places.discover(tags, prefs, dna=dna, destination=search_center)
-            has_serp = bool(getattr(self.settings, "serpapi_api_keys", None) or self.settings.serpapi_api_key)
-            if has_serp:
+            if self.settings.serp_configured and self.settings.goong_use_serp_enrich:
                 results, serp_places = await asyncio.gather(
                     goong_task, self.serpapi.discover(dna, tags, prefs, search_center),
                 )

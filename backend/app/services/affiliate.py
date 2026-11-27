@@ -313,13 +313,13 @@ async def search_stay_suggestions(
             for day_num in overnight_days
         ]
 
-    cache_key = (_plain(prefs.region), tier)
+    cache_key = (settings.serp_provider, _plain(prefs.region), tier)
     now = time.monotonic()
     cached = _STAY_CACHE.get(cache_key)
     rows: list[dict] = []
     if cached and now - cached[0] < _STAY_CACHE_TTL_SECONDS:
         rows = cached[1]
-    elif serpapi is not None and settings.serpapi_api_keys:
+    elif serpapi is not None and settings.active_serp_keys:
         params: dict = {
             "engine": "google_maps",
             "type": "search",

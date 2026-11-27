@@ -14,7 +14,9 @@ class Settings(BaseSettings):
     goong_api_key: str = ""
     goong_maptiles_key: str = ""
     goong_use_serp_enrich: bool = False
+    serp_provider: Literal["serpapi", "serper"] = "serpapi"
     serpapi_api_key: str = ""
+    serper_api_key: str = ""
     brave_search_api_key: str = ""
     viator_api_key: str = ""
     openai_api_key: str = ""
@@ -76,6 +78,18 @@ class Settings(BaseSettings):
     @property
     def serpapi_api_keys(self) -> list[str]:
         return [key.strip() for key in self.serpapi_api_key.split(",") if key.strip()]
+
+    @property
+    def serper_api_keys(self) -> list[str]:
+        return [key.strip() for key in self.serper_api_key.split(",") if key.strip()]
+
+    @property
+    def active_serp_keys(self) -> list[str]:
+        return self.serper_api_keys if self.serp_provider == "serper" else self.serpapi_api_keys
+
+    @property
+    def serp_configured(self) -> bool:
+        return bool(self.active_serp_keys)
 
     @property
     def goong_api_keys(self) -> list[str]:

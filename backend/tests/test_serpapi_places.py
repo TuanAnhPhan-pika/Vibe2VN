@@ -279,3 +279,116 @@ async def test_serpapi_rotates_to_fallback_key_on_429():
     assert seen_keys == ["key-one", "key-two"]
     assert data == {"local_results": [{"place_id": "ok"}]}
     assert not provider.unavailable and provider.warning is None
+
+
+async def test_serper_goong_enrich_discover_reviews_and_single_photo():
+    from app.providers.serper_places import SerperPlaces
+    from app.services.pipeline import Pipeline
+
+    settings = Settings(
+        demo_provider=False,
+        map_provider="goong",
+        goong_api_key="test-goong",
+        goong_use_serp_enrich=True,
+        serp_provider="serper",
+        serper_api_key="serper-key-1",
+        require_opening_hours=False,
+    )
+    pipeline = Pipeline(settings)
+    assert isinstance(pipeline.place_pool.serpapi, SerperPlaces)
+    await pipeline.close()
+
+    http = ProviderHTTP(settings)
+    called_urls = []
+
+    def respond(request):
+        called_urls.append(str(request.url))
+        assert request.headers["x-api-key"] == "serper-key-1"
+        if str(request.url).endswith("/maps"):
+            return httpx.Response(200, json={
+                "places": [
+                    {
+                        "title": "SOHO Coffee",
+                        "address": "66 Hạ Long, Phường 2, Vũng Tàu",
+                        "latitude": 10.3305,
+                        "longitude": 107.0764,
+                        "rating": 4.5,
+                        "ratingCount": 3749,
+                        "type": "Quán cà phê",
+                        "types": ["Quán cà phê"],
+                        "website": "https://sohocoffee.example.vn",
+                        "openingHours": {"Thứ Hai": "07:00–23:00", "Thứ Ba": "07:00–23:00"},
+                        "thumbnailUrl": "https://lh3.googleusercontent.com/grass-cs/sample-thumb",
+                        "fid": "0x317565d29483e3dd:0x1da3a31f35f867c",
+                        "placeId": "ChIJ3eODlNJldTERfIZf8zE62gE",
+                    }
+                ]
+            })
+        if str(request.url).endswith("/reviews"):
+            return httpx.Response(200, json={
+                "reviews": [
+                    {
+                        "id": "rev-1",
+                        "isoDate": datetime.now(VN).isoformat(),
+                        "snippet": "Great view",
+                        "translatedSnippet": "View biển đẹp, cà phê ổn.",
+                        "user": {"name": "Lan"},
+                        "link": "https://www.google.com/maps/reviews/data=rev1",
+                    }
+                ]
+            })
+        raise AssertionError(f"Unexpected URL {request.url}")
+
+    await http.client.aclose()
+    http.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    provider = SerperPlaces(http)
+    prefs = Preferences(origin="TP.HCM", region="Vũng Tàu", days=1, startAt=datetime(2026, 6, 1, 8, 0, tzinfo=VN))
+    goong_place = Place(
+        canonicalId="goong:soho_1",
+        name="SOHO Coffee",
+        category="catering.cafe",
+        location=Location(lat=10.3305, lng=107.0764),
+        address="66 Hạ Long, Phường 2, Vũng Tàu",
+        streetAddress="66 Hạ Long",
+        tags=["cafe"],
+        sources=[],
+        dataStatus="live",
+    )
+    try:
+        matches = await provider.search([goong_place], "Vũng Tàu", prefs=prefs)
+        assert len(matches) == 1
+        assert goong_place.rating == 4.5
+        assert goong_place.ratingCount == 3749
+        assert any(s.provider == "serper_maps_rating" for s in goong_place.sources)
+        await provider.reviews(matches)
+        assert len(goong_place.reviewHighlights) == 1
+        assert goong_place.reviewHighlights[0]["text"] == "View biển đẹp, cà phê ổn."
+        assert any(s.provider == "serper_maps_reviews" for s in goong_place.sources)
+        got_photo = await provider.photos([goong_place], "Vũng Tàu")
+        assert got_photo is True
+        assert len(goong_place.photos) == 1
+        assert "/grass-cs/" in goong_place.photos[0].thumbnailUrl
+    finally:
+        await http.close()
+    assert all(url.endswith(("/maps", "/reviews")) for url in called_urls)
+
+
+def test_admin_config_switches_serp_provider(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("SERP_PROVIDER=serpapi\nGOONG_USE_SERP_ENRICH=false\n", encoding="utf-8")
+    monkeypatch.setattr("app.main.settings.admin_secret", "")
+    monkeypatch.setattr("app.main.FilePath", lambda _: tmp_path / "app" / "main.py")
+    client = TestClient(app)
+
+    res = client.post("/api/admin/config", json={"serp_provider": "serper", "goong_use_serp_enrich": True})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["serp_provider"] == "serper"
+    assert data["goong_use_serp_enrich"] is True
+    assert "serper" in data["keys"]
+    written = env_file.read_text(encoding="utf-8")
+    assert "SERP_PROVIDER=serper" in written
+    assert "GOONG_USE_SERP_ENRICH=true" in written

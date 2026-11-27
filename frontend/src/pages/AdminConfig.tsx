@@ -9,6 +9,7 @@ interface AdminConfigState {
   demo_provider: boolean
   map_provider: 'goong' | 'geoapify' | 'google'
   require_opening_hours: boolean
+  serp_provider: 'serpapi' | 'serper'
   goong_use_serp_enrich: boolean
   vision_provider: 'gemini' | 'openai'
   file_vision_provider: 'groq' | 'gemini' | 'openai'
@@ -19,6 +20,7 @@ interface AdminConfigState {
     geoapify: boolean
     google_maps: boolean
     serpapi: number
+    serper: number
     gemini: number
     groq: boolean
     openai: boolean
@@ -211,11 +213,19 @@ export default function AdminConfig() {
               </ToggleRow>
 
               <ToggleRow
-                title="GOONG_USE_SERP_ENRICH (Bổ sung sao/giá SerpApi khi dùng Goong)"
-                desc="FALSE: chạy thuần 100% Goong.io (không gọi SerpApi); TRUE: gọi thêm SerpApi để lấy rating &amp; giá/người."
+                title="SERP_PROVIDER (Nguồn bổ sung Google Maps: ảnh, sao, review &amp; giá)"
+                desc="Chọn API dùng để tìm/bổ sung dữ liệu Google Maps cho Geoapify và Goong + enrich: SerpApi (tối đa 3 ảnh) hoặc Serper.dev (1 ảnh bìa)."
+              >
+                <ChoiceButton active={config.serp_provider === 'serpapi'} disabled={saving !== null} label="SerpApi (3 ảnh)" onClick={() => void patchConfig('SERP_PROVIDER', { serp_provider: 'serpapi' })} />
+                <ChoiceButton active={config.serp_provider === 'serper'} disabled={saving !== null} label="Serper.dev (1 ảnh)" onClick={() => void patchConfig('SERP_PROVIDER', { serp_provider: 'serper' })} />
+              </ToggleRow>
+
+              <ToggleRow
+                title={`GOONG_USE_SERP_ENRICH (Bổ sung sao/giá ${config.serp_provider === 'serper' ? 'Serper' : 'SerpApi'} khi dùng Goong)`}
+                desc={`FALSE: chạy thuần 100% Goong.io (không gọi SerpApi/Serper); TRUE: gọi thêm ${config.serp_provider === 'serper' ? 'Serper.dev' : 'SerpApi'} để lấy ảnh, rating, review & giá/người.`}
               >
                 <ChoiceButton active={!config.goong_use_serp_enrich} disabled={saving !== null} label="FALSE · Thuần Goong" onClick={() => void patchConfig('GOONG_USE_SERP_ENRICH', { goong_use_serp_enrich: false })} />
-                <ChoiceButton active={config.goong_use_serp_enrich} disabled={saving !== null} label="TRUE · Goong + SerpApi" onClick={() => void patchConfig('GOONG_USE_SERP_ENRICH', { goong_use_serp_enrich: true })} />
+                <ChoiceButton active={config.goong_use_serp_enrich} disabled={saving !== null} label={config.serp_provider === 'serper' ? 'TRUE · Goong + Serper' : 'TRUE · Goong + SerpApi'} onClick={() => void patchConfig('GOONG_USE_SERP_ENRICH', { goong_use_serp_enrich: true })} />
               </ToggleRow>
 
               <ToggleRow
@@ -268,6 +278,7 @@ export default function AdminConfig() {
                 <KeyBadge label="GEOAPIFY_API_KEY" ok={config.keys.geoapify} />
                 <KeyBadge label="GOOGLE_MAPS_API_KEY" ok={config.keys.google_maps} />
                 <KeyBadge label={`SERPAPI (${config.keys.serpapi} key)`} ok={config.keys.serpapi > 0} />
+                <KeyBadge label={`SERPER (${config.keys.serper} key)`} ok={config.keys.serper > 0} />
                 <KeyBadge label={`GEMINI (${config.keys.gemini} key)`} ok={config.keys.gemini > 0} />
                 <KeyBadge label="GROQ_API_KEY" ok={config.keys.groq} />
                 <KeyBadge label="OPENAI_API_KEY" ok={config.keys.openai} />

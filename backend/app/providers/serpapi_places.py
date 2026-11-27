@@ -260,7 +260,7 @@ def review_amount(value):
     return (1 if label[1] else lo), hi
 
 
-def recent_spend(reviews, now):
+def recent_spend(reviews, now, *, source: str = REVIEW_SOURCE):
     amounts = []
     for review in reviews:
         try:
@@ -282,7 +282,7 @@ def recent_spend(reviews, now):
     if hi is None or count < 3 or count * 5 < len(amounts) * 3:
         return None
     return ReportedSpend(
-        minVnd=lo, maxVnd=hi, confidence="reference", source=REVIEW_SOURCE, fetchedAt=now,
+        minVnd=lo, maxVnd=hi, confidence="reference", source=source, fetchedAt=now,
         matchedReviewCount=count, pricedReviewCount=len(amounts),
     )
 
@@ -301,7 +301,7 @@ def google_photo_url(value):
     except ValueError:
         return None
     if (url.scheme == "https" and re.fullmatch(r"lh[0-9]+\.googleusercontent\.com", url.netloc)
-            and url.path.startswith(("/p/", "/gps-cs-s/", "/gps-proxy/"))):
+            and url.path.startswith(("/p/", "/gps-cs-s/", "/gps-cs/", "/grass-cs/", "/gps-proxy/"))):
         return value
     return None
 
@@ -343,6 +343,8 @@ NON_TOURIST_TYPES = (
 def _serpapi_row_to_place(
     row: dict, prefs: Preferences, default_tags: tuple[str, ...] = (), *,
     require_opening_hours: bool = True, prefix: str = "geoapify",
+    attribution: str = ATTRIBUTION, places_source: str = "serpapi_maps_places",
+    price_source: str = "serpapi_maps_price",
 ) -> Place | None:
     pid = row.get("place_id")
     title = row.get("title")
@@ -411,7 +413,7 @@ def _serpapi_row_to_place(
     parsed_price = review_amount(level) if isinstance(level, str) else None
     price = (
         Price(minVnd=parsed_price[0], maxVnd=parsed_price[1], unit="person",
-              confidence="reference", source="serpapi_maps_price", fetchedAt=now)
+              confidence="reference", source=price_source, fetchedAt=now)
         if parsed_price and parsed_price[1] is not None else Price()
     )
     official = website(row.get("website"))
@@ -432,7 +434,7 @@ def _serpapi_row_to_place(
         photos=photos,
         mapsUrl=maps_url,
         visitDurationMinutes=35 if "shopping" in tags else 45 if "cafe" in tags or "beach" in tags else 60,
-        sources=[Source(provider="serpapi_maps_places", status="live", fetchedAt=now, attribution=ATTRIBUTION, url=maps_url)],
+        sources=[Source(provider=places_source, status="live", fetchedAt=now, attribution=attribution, url=maps_url)],
         dataStatus="live",
     )
     apply_rating(place, {"ratingValue": row.get("rating"), "reviewCount": row.get("reviews")})
@@ -440,7 +442,17 @@ def _serpapi_row_to_place(
 
 
 class SerpApiPlaces:
-    """Optional, request-scoped evidence for known places. Geoapify IDs stay authoritative."""
+    """Optional, request-scoped evidence for known places. Geoapify/Goong IDs stay authoritative."""
+
+    attribution = ATTRIBUTION
+    rating_source = RATING_SOURCE
+    review_source = REVIEW_SOURCE
+    status_source = STATUS_SOURCE
+    hours_source = HOURS_SOURCE
+    photo_source = PHOTO_SOURCE
+    places_source = "serpapi_maps_places"
+    price_source = "serpapi_maps_price"
+    supports_photo_album = True
 
     def __init__(self, http):
         self.http = http
@@ -449,6 +461,12 @@ class SerpApiPlaces:
         self.key_index = 0
         self.semaphore = asyncio.Semaphore(2)
         self.matched_places: dict[str, dict | None] = {}
+
+    def _has_key(self, settings) -> bool:
+        return bool(getattr(settings, "serpapi_api_keys", None) or getattr(settings, "serpapi_api_key", ""))
+
+    def _discover_cache_key(self, region: str, term: str) -> tuple[str, str]:
+        return (plain(region), plain(term))
 
     async def request(self, **params):
         keys = getattr(self.http.settings, "serpapi_api_keys", None) or (
@@ -528,16 +546,16 @@ class SerpApiPlaces:
         if words(row.get("open_state")) in {"permanently closed", "da dong cua vinh vien", "dong cua vinh vien"}:
             self.matched_places[place.canonicalId] = None
             place.businessStatus = "CLOSED_PERMANENTLY"
-            place.sources.append(Source(provider=STATUS_SOURCE, status="live", fetchedAt=now, attribution=ATTRIBUTION, url=url))
+            place.sources.append(Source(provider=self.status_source, status="live", fetchedAt=now, attribution=self.attribution, url=url))
             return None
         if apply_rating(place, {"ratingValue": row.get("rating"), "reviewCount": row.get("reviews")}):
-            place.sources.append(Source(provider=RATING_SOURCE, status="live", fetchedAt=now, attribution=ATTRIBUTION, url=url))
+            place.sources.append(Source(provider=self.rating_source, status="live", fetchedAt=now, attribution=self.attribution, url=url))
         if not place.openWindows and prefs is not None:
             if windows := serpapi_opening_windows(row, prefs):
                 place.openWindows = windows
                 place.openingHoursQuality = "REGULAR_ONLY"
                 place.hoursFetchedAt = now
-                place.sources.append(Source(provider=HOURS_SOURCE, status="live", fetchedAt=now, attribution=ATTRIBUTION, url=url))
+                place.sources.append(Source(provider=self.hours_source, status="live", fetchedAt=now, attribution=self.attribution, url=url))
         level = row.get("price")
         if not place.priceLevel and isinstance(level, str) and PRICE_LEVEL.fullmatch(level):
             place.priceLevel = level
@@ -547,7 +565,8 @@ class SerpApiPlaces:
 
     async def photos(self, places, region):
         settings = self.http.settings
-        if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not settings.serpapi_api_key:
+        goong_allowed = settings.map_provider == "goong" and settings.goong_use_serp_enrich
+        if settings.demo_provider or (settings.map_provider != "geoapify" and not goong_allowed) or not self._has_key(settings):
             return False
         eligible = {}
         for place in places:
@@ -565,6 +584,8 @@ class SerpApiPlaces:
             source = maps_link(place, row["place_id"])
             if cover := google_photo_url(row.get("thumbnail")):
                 place.photos = [Photo(ref=f"google-maps:{row['place_id']}:cover", thumbnailUrl=cover, sourceUrl=source)]
+            if not self.supports_photo_album:
+                return
             data_id = row.get("data_id")
             result = {}
             if not self.unavailable and isinstance(data_id, str) and re.fullmatch(r"0x[0-9a-f]+:0x[0-9a-f]+", data_id, re.I):
@@ -593,8 +614,7 @@ class SerpApiPlaces:
 
     async def discover(self, dna, tags: list[str], prefs: Preferences, center: Location | None = None) -> list[Place]:
         settings = self.http.settings
-        has_key = bool(getattr(settings, "serpapi_api_keys", None) or settings.serpapi_api_key)
-        if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not has_key:
+        if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not self._has_key(settings):
             return []
         query_limit = 2 if settings.map_provider == "goong" else 4
         from app.services.place_pool import SEARCH_TERMS, activity_phrases, archetype_queries
@@ -614,7 +634,7 @@ class SerpApiPlaces:
             queries = ["điểm du lịch nổi tiếng", "quán cà phê ăn uống nổi tiếng"]
 
         async def fetch_query(term: str):
-            cache_key = (plain(prefs.region), plain(term))
+            cache_key = self._discover_cache_key(prefs.region, term)
             payload = _DISCOVER_CACHE.get(cache_key)
             if payload is None:
                 params = {"engine": "google_maps", "type": "search", "q": f"{term} {prefs.region}"}
@@ -627,6 +647,7 @@ class SerpApiPlaces:
             for row in (payload.get("local_results") or [])[:12]:
                 if isinstance(row, dict) and (place := _serpapi_row_to_place(
                     row, prefs, require_opening_hours=settings.require_opening_hours, prefix=settings.map_provider,
+                    attribution=self.attribution, places_source=self.places_source, price_source=self.price_source,
                 )):
                     self.matched_places[place.canonicalId] = row
                     found.append(place)
@@ -642,18 +663,20 @@ class SerpApiPlaces:
 
     async def search(self, places: list[Place], region: str, *, locked=frozenset(), prefs: Preferences | None = None):
         settings = self.http.settings
-        if settings.demo_provider or settings.map_provider != "geoapify" or not settings.serpapi_api_key:
+        goong_enrich = settings.map_provider == "goong" and settings.goong_use_serp_enrich
+        if settings.demo_provider or (settings.map_provider != "geoapify" and not goong_enrich) or not self._has_key(settings):
             return []
         already_matched = [
             (place, row["place_id"])
             for place in places
             if (row := self.matched_places.get(place.canonicalId)) and isinstance(row.get("place_id"), str)
         ]
-        if not settings.require_opening_hours:
+        if settings.map_provider == "geoapify" and not settings.require_opening_hours:
             return already_matched
+        prefix = f"{settings.map_provider}:"
         candidates = [
             place for place in places
-            if place.canonicalId.startswith("geoapify:") and place.canonicalId not in self.matched_places
+            if place.canonicalId.startswith(prefix) and place.canonicalId not in self.matched_places
             and place.businessStatus != "CLOSED_PERMANENTLY"
             and (not place.openWindows or place.rating is None or place.ratingCount is None or place.price.maxVnd is None or not place.reviewHighlights)
         ]
@@ -676,14 +699,14 @@ class SerpApiPlaces:
         now = datetime.now(VN)
         entries = list(reviews.values())
         highlights = [] if place.reviewHighlights else review_highlights(entries)
-        reported = recent_spend(entries, now) if place.price.maxVnd is None else None
+        reported = recent_spend(entries, now, source=self.review_source) if place.price.maxVnd is None else None
         if highlights:
             place.reviewHighlights = highlights
         if reported:
             place.reportedSpend = reported
         if highlights or reported:
             place.sources.append(Source(
-                provider=REVIEW_SOURCE, status="live", fetchedAt=now, attribution=ATTRIBUTION,
+                provider=self.review_source, status="live", fetchedAt=now, attribution=self.attribution,
                 url=maps_link(place, google_id),
             ))
 

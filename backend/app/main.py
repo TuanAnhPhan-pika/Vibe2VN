@@ -119,16 +119,21 @@ def provider_status():
     map_status = "fixture" if settings.demo_provider else "configured_unverified" if settings.maps_configured else "missing_key"
     map_name = "Geoapify" if settings.map_provider == "geoapify" else "Goong" if settings.map_provider == "goong" else "Google"
     serp_active = (
-        settings.serpapi_api_key
+        settings.serp_configured
         and not settings.demo_provider
         and (settings.map_provider == "geoapify" or (settings.map_provider == "goong" and settings.goong_use_serp_enrich))
+    )
+    serp_message = (
+        "Serper.dev · bổ sung ảnh bìa, đánh giá, giờ mở cửa và chi tiêu do khách báo."
+        if settings.serp_provider == "serper"
+        else "SerpApi · bổ sung đánh giá, ảnh và chi tiêu do khách báo sau khi xác minh địa chỉ."
     )
     return {"demo": settings.demo_provider, "providers": [
         {"provider": f"{settings.map_provider}_places", "status": map_status, "message": f"{map_name} Places"},
         {"provider": f"{settings.map_provider}_routes", "status": map_status, "message": f"{map_name} Routing và Route Matrix"},
         {"provider": "place_website", "status": "available" if not settings.demo_provider else "unavailable", "message": "Tra giá và điểm đánh giá có cấu trúc trên website của các điểm đã chọn."},
         {"provider": "brave_place_rating", "status": "configured_unverified" if settings.brave_search_api_key and not settings.demo_provider else "unavailable", "message": "Tra đánh giá theo tên và tọa độ của điểm đã chọn."},
-        {"provider": "serpapi", "status": "configured_unverified" if serp_active else "unavailable", "message": "Bổ sung đánh giá và chi tiêu do khách báo sau khi xác minh địa chỉ."},
+        {"provider": settings.serp_provider, "status": "configured_unverified" if serp_active else "unavailable", "message": serp_message},
         {"provider": "viator", "status": "configured_unverified" if settings.viator_api_key and not settings.demo_provider else "unavailable", "message": "Tìm gói theo nhóm hoạt động, phần bao gồm, lịch, giá từ và điểm đánh giá."},
         {"provider": "vision", "status": "fixture" if settings.demo_provider else "configured_unverified" if settings.vision_configured else "missing_key", "message": "DNA minh họa" if settings.demo_provider else settings.active_vision_model},
         {"provider": "groq_vision", "status": "fixture" if settings.demo_provider else "configured_unverified" if settings.groq_api_key and settings.frame_provider == "groq" else "unavailable", "message": f"{settings.groq_model} · đọc khung hình từ tệp hoặc link video trực tiếp."},
@@ -294,7 +299,7 @@ async def place_photos(
     region: str = Query(..., min_length=2, max_length=200),
     visitAt: AwareDatetime = Query(...),
 ):
-    if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not settings.serpapi_api_key:
+    if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not settings.serp_configured:
         raise PlannerError("PHOTO_UNAVAILABLE", "Nguồn ảnh Google Maps chưa được cấu hình.", 503)
     prefs = Preferences(origin=region, region=region, startAt=visitAt)
     async with pipeline_slots:
@@ -326,6 +331,7 @@ class AdminConfigUpdate(BaseModel):
     demo_provider: bool | None = None
     map_provider: Literal["google", "geoapify", "goong"] | None = None
     require_opening_hours: bool | None = None
+    serp_provider: Literal["serpapi", "serper"] | None = None
     goong_use_serp_enrich: bool | None = None
     vision_provider: Literal["openai", "gemini"] | None = None
     file_vision_provider: Literal["openai", "gemini", "groq"] | None = None
@@ -338,6 +344,7 @@ def _admin_config_payload() -> dict:
         "demo_provider": settings.demo_provider,
         "map_provider": settings.map_provider,
         "require_opening_hours": settings.require_opening_hours,
+        "serp_provider": settings.serp_provider,
         "goong_use_serp_enrich": settings.goong_use_serp_enrich,
         "vision_provider": settings.vision_provider,
         "file_vision_provider": settings.file_vision_provider or settings.vision_provider,
@@ -348,6 +355,7 @@ def _admin_config_payload() -> dict:
             "geoapify": bool(settings.geoapify_api_key),
             "google_maps": bool(settings.google_maps_api_key),
             "serpapi": len(settings.serpapi_api_keys),
+            "serper": len(settings.serper_api_keys),
             "gemini": len(settings.gemini_api_keys),
             "groq": bool(settings.groq_api_key),
             "openai": bool(settings.openai_api_key),
@@ -404,6 +412,7 @@ def update_admin_config(patch: AdminConfigUpdate, raw_request: Request):
         "demo_provider": ("DEMO_PROVIDER", lambda v: "1" if v else "0"),
         "map_provider": ("MAP_PROVIDER", str),
         "require_opening_hours": ("REQUIRE_OPENING_HOURS", lambda v: "true" if v else "false"),
+        "serp_provider": ("SERP_PROVIDER", str),
         "goong_use_serp_enrich": ("GOONG_USE_SERP_ENRICH", lambda v: "true" if v else "false"),
         "vision_provider": ("VISION_PROVIDER", str),
         "file_vision_provider": ("FILE_VISION_PROVIDER", str),
