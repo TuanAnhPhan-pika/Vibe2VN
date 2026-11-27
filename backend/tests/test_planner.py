@@ -450,3 +450,68 @@ async def test_planner_advances_clock_past_meal_gap_instead_of_ending_at_noon():
     scheduled_ids = [s.place.canonicalId for s in days[0].stops]
     assert "goong:r2" in scheduled_ids
     assert days[0].stops[-1].arriveAt.hour >= 13
+
+
+async def test_must_visit_timing_schedules_exact_slot_and_conflicts_when_closed():
+    from app.domain.planner import schedule
+    from app.errors import PlannerError
+    from app.schemas import Location, MustVisitTiming, OpenWindow, Place, Preferences, RouteLeg
+    from app.services.chat import chat
+    from app.schemas import ChatDraft, ChatRequest
+    from app.timezones import VN
+
+    start = datetime(2026, 11, 29, 8, 0, tzinfo=VN)
+    full_day = [OpenWindow(start=datetime(2026, 11, 29, 7, 0, tzinfo=VN), end=datetime(2026, 11, 29, 22, 0, tzinfo=VN))]
+    early_close = [OpenWindow(start=datetime(2026, 11, 29, 7, 0, tzinfo=VN), end=datetime(2026, 11, 29, 18, 0, tzinfo=VN))]
+    mk = lambda cid, name, cat, tags, lat, win: Place(
+        canonicalId=cid, name=name, category=cat, location=Location(lat=lat, lng=107.08),
+        address="Vũng Tàu", tags=tags, rating=4.6, ratingCount=600, openWindows=win,
+        visitDurationMinutes=60, score=80, dataStatus="live", sources=[],
+    )
+    hill = mk("goong:hill", "Đồi Con Heo", "tourism.attraction", ["explore"], 10.33, early_close)
+    cafe = mk("goong:cafe", "SOHO Coffee", "catering.cafe", ["cafe"], 10.34, full_day)
+    origin_id, dest_id = "goong:origin", "goong:dest"
+    ids = [origin_id, dest_id, hill.canonicalId, cafe.canonicalId]
+
+    def make_leg(a, b, dep):
+        return RouteLeg(
+            fromPlaceId=a, toPlaceId=b, mode="DRIVE", departureTime=dep,
+            distanceMeters=2000, durationSeconds=600, routeStatus="OK", source="goong_routes",
+        )
+
+    matrix = {(a, b): make_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return make_leg(a, b, dep)
+
+    prefs = Preferences(
+        origin="Vũng Tàu", region="Vũng Tàu", days=1, startAt=start, dayEndHour=22,
+        maxOneWayKm=50, budgetVnd=2_000_000, travelers=2, travelMode="DRIVE",
+        tripEnd="destination", useDemoVideo=False,
+        mustVisit=[hill.canonicalId],
+        mustVisitTimings={hill.canonicalId: MustVisitTiming(mode="exact", exactTime="16:30")},
+    )
+    days, _, _, _ = await schedule([hill, cafe], prefs, {hill.canonicalId}, origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    hill_stop = next(s for s in days[0].stops if s.place.canonicalId == hill.canonicalId)
+    assert hill_stop.arriveAt.hour == 16 and hill_stop.arriveAt.minute == 30
+
+    # Asking for 20:00 when hill closes at 18:00 must raise MUST_VISIT_CONFLICT
+    bad_prefs = prefs.model_copy(update={
+        "mustVisitTimings": {hill.canonicalId: MustVisitTiming(mode="exact", exactTime="20:00")}
+    })
+    with pytest.raises(PlannerError) as exc_info:
+        await schedule([hill, cafe], bad_prefs, {hill.canonicalId}, origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    assert exc_info.value.code == "MUST_VISIT_CONFLICT"
+
+    # Chatbot asks timing for unscheduled mustVisit and parses day + exact time
+    draft = ChatDraft(
+        origin="TP.HCM", region="Vũng Tàu", startAt=start.isoformat(), days=2,
+        travelMode="DRIVE", budgetVnd=3_000_000, travelers=2, mustVisit=["Đồi Con Heo"],
+    )
+    ask = chat(ChatRequest(message="tạo lịch", draft=draft))
+    assert ask["nextField"] == "mustVisitTiming:Đồi Con Heo"
+    assert ask["readyToPlan"] is False
+    ans = chat(ChatRequest(message="Ngày 2 16:30", draft=ChatDraft.model_validate(ask["draft"]), field=ask["nextField"]))
+    assert ans["readyToPlan"] is True
+    assert ans["draft"]["mustVisitTimings"]["Đồi Con Heo"] == {"mode": "exact", "exactTime": "16:30", "day": 2}

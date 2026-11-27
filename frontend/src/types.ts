@@ -3,6 +3,8 @@ export type TripEnd = 'origin' | 'destination'
 export type VibeMode = 'strict' | 'balanced' | 'flexible'
 export type PaceMode = 'relaxed' | 'balanced' | 'packed'
 export type SessionName = 'morning' | 'afternoon' | 'evening'
+export type MustVisitTimingMode = 'any' | 'morning' | 'lunch' | 'afternoon' | 'evening' | 'exact'
+export type MustVisitTiming = { mode: MustVisitTimingMode; exactTime?: string | null; day?: number | null }
 export type PartyComposition = { adults: number; children: number; seniors: number }
 export type Transport = {
   method: 'self' | 'booked' | 'rental'; fuelLitersPer100Km?: number | null; fuelVndPerLiter?: number | null;
@@ -18,10 +20,10 @@ export type Draft = {
   partyComposition?: PartyComposition | null; pace?: PaceMode; stopsPerDay?: (number | null)[] | null;
   activeSessions?: SessionName[]; dietaryConstraints?: string[]; accessibilityNotes?: string[];
   tripEnd: TripEnd; transport: Transport | null;
-  wishes: string; mustVisit: string[]; avoid: string[]; budgetHard: boolean; weights: Weights;
+  wishes: string; mustVisit: string[]; mustVisitTimings?: Record<string, MustVisitTiming>; avoid: string[]; budgetHard: boolean; weights: Weights;
   useDemoVideo: boolean; dayEndHour: number; vibeMode: VibeMode;
 }
-export type Preferences = { [K in keyof Draft]: K extends 'transport' | 'partyComposition' | 'stopsPerDay' ? Draft[K] : NonNullable<Draft[K]> }
+export type Preferences = { [K in keyof Draft]: K extends 'transport' | 'partyComposition' | 'stopsPerDay' | 'mustVisitTimings' ? Draft[K] : NonNullable<Draft[K]> }
 export type Source = { provider: string; fetchedAt: string; status: string; attribution: string; url: string | null }
 export type Attribution = { displayName?: string; uri?: string; photoUri?: string }
 export type VideoActivity = { name: string; startSeconds: number; endSeconds: number; features: string[]; tags: string[] }
@@ -98,8 +100,8 @@ export type Plan = {
   sources: Source[]; dataStatus: 'live' | 'partial' | 'fixture'; generatedAt: string; feasibility: string;
   videoSource?: VideoSource | null;
 }
-export type ChatField = 'origin' | 'region' | 'startAt' | 'days' | 'travelMode' | 'transport' | 'maxOneWayKm' | 'budgetVnd' | 'travelers' | 'wishes' | null
-export type ReplanAction = { action: 'refresh' | 'set_mode' | 'remove' | 'lock' | 'unlock' | 'replace' | 'update_preferences'; placeId?: string; travelMode?: Mode; replacementPlaceId?: string; preferences?: Preferences }
+export type ChatField = 'origin' | 'region' | 'startAt' | 'days' | 'travelMode' | 'transport' | 'maxOneWayKm' | 'budgetVnd' | 'travelers' | 'wishes' | `mustVisitTiming:${string}` | null
+export type ReplanAction = { action: 'refresh' | 'set_mode' | 'remove' | 'lock' | 'unlock' | 'replace' | 'update_preferences'; placeId?: string; travelMode?: Mode; replacementPlaceId?: string; preferences?: Preferences; timing?: MustVisitTiming }
 export type ChatReply = { reply: string; draft: Draft; nextField: ChatField; suggestions: string[]; readyToPlan: boolean; replanAction?: ReplanAction }
 export type Providers = { demo: boolean; providers: { provider: string; status: string; message: string }[] }
 export type Message = { id: string; role: 'assistant' | 'user'; text: string; plan?: Plan }

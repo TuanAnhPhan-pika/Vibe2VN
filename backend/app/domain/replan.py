@@ -10,11 +10,17 @@ async def replan(request, pipeline):
         raise PlannerError("INVALID_STOP", "Chọn một điểm trong lịch trình hiện tại.", 422)
     # Persist all current locks in the *request*, never in server storage.
     locks = set(prefs.mustVisit) | {pid for pid, stop in old_stops.items() if stop.locked}
+    timings = dict(prefs.mustVisitTimings)
     if request.action == "lock":
         locks.add(place_id)
+        timings.pop(old_stops[place_id].place.name, None)
+        if request.timing is not None:
+            timings[place_id] = request.timing
     elif request.action == "unlock":
         locks.discard(place_id)
         locks.discard(old_stops[place_id].place.name)
+        timings.pop(place_id, None)
+        timings.pop(old_stops[place_id].place.name, None)
         # A hard clause must also be removed explicitly when unlocking its resolved stop.
         if any(old_stops[place_id].place.name.lower() in c.lower() for c in prefs.wishes.split(';') if 'nhất định ghé' in c.lower() or 'bắt buộc ghé' in c.lower()):
             raise PlannerError("HARD_WISH_REMAINS", "Hãy sửa mong muốn bắt buộc trong điều kiện chuyến đi trước khi bỏ khóa.")
@@ -42,9 +48,14 @@ async def replan(request, pipeline):
             if stop.locked and pid not in avoid_set and stop.place.name not in avoid_set
         }
         merged_must = sorted(set(request.preferences.mustVisit) | kept_locks)
-        prefs = request.preferences.model_copy(update={"mustVisit": merged_must})
+        merged_timings = {
+            k: v for k, v in old.preferences.mustVisitTimings.items()
+            if k in kept_locks
+        }
+        merged_timings.update(request.preferences.mustVisitTimings)
+        prefs = request.preferences.model_copy(update={"mustVisit": merged_must, "mustVisitTimings": merged_timings})
     else:
-        prefs = prefs.model_copy(update={"mustVisit": sorted(locks)})
+        prefs = prefs.model_copy(update={"mustVisit": sorted(locks), "mustVisitTimings": timings})
     if len(prefs.mustVisit) > 8 or len(prefs.avoid) > 20:
         raise PlannerError("TOO_MANY_CONSTRAINTS", "Chuyến đi hỗ trợ tối đa 8 điểm bắt buộc và 20 điểm cần tránh.", 422)
     fresh = await pipeline.generate(prefs, dna=old.dna, version=old.itineraryVersion + 1, video_source=old.videoSource)

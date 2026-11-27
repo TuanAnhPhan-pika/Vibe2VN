@@ -166,8 +166,59 @@ export function Preferences({ value, onSave, disabled }: Props) {
         />
       </div>
       <label className="wide">Mong muốn riêng<textarea maxLength={2000} rows={2} value={draft.wishes} onChange={e => set('wishes', e.target.value)} placeholder="Đặc sản địa phương, văn hóa, cà phê..." /></label>
-      <label>Điểm bắt buộc (mỗi dòng một tên hoặc ID)<textarea rows={3} value={draft.mustVisit.join('\n')} onChange={e => set('mustVisit', e.target.value.split('\n').filter(Boolean))} /></label>
+      <label>Điểm bắt buộc (mỗi dòng một tên hoặc ID)<textarea rows={3} value={draft.mustVisit.join('\n')} onChange={e => {
+        const nextList = e.target.value.split('\n').filter(Boolean)
+        const currentTimings = draft.mustVisitTimings ?? {}
+        const prunedTimings = Object.fromEntries(Object.entries(currentTimings).filter(([k]) => nextList.includes(k)))
+        setDraft(prev => ({ ...prev, mustVisit: nextList, mustVisitTimings: prunedTimings }))
+      }} /></label>
       <label>Điểm muốn tránh (mỗi dòng một tên hoặc ID)<textarea rows={3} value={draft.avoid.join('\n')} onChange={e => set('avoid', e.target.value.split('\n').filter(Boolean))} /></label>
+      {draft.mustVisit.length > 0 && <div className="wide" style={{ display: 'grid', gap: 8, padding: '10px 12px', borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>Mốc thời gian cho điểm bắt buộc (tùy chọn)</span>
+        {draft.mustVisit.map(item => {
+          const t = draft.mustVisitTimings?.[item] ?? { mode: 'any' as const, exactTime: null, day: null }
+          const updateTiming = (patch: Partial<typeof t>) => {
+            const next = { ...t, ...patch }
+            if (next.mode !== 'exact') next.exactTime = null
+            else if (!next.exactTime) next.exactTime = '16:00'
+            set('mustVisitTimings', { ...(draft.mustVisitTimings ?? {}), [item]: next })
+          }
+          return <div key={item} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 500, minWidth: 130, flex: '1 1 140px' }}>{item}</span>
+            <select
+              aria-label={`Khung giờ cho ${item}`}
+              value={t.mode}
+              onChange={e => updateTiming({ mode: e.target.value as typeof t.mode })}
+              style={{ minHeight: 34, fontSize: 13, padding: '4px 8px' }}
+            >
+              <option value="any">Tự động (linh hoạt)</option>
+              <option value="morning">Buổi sáng (07–11h)</option>
+              <option value="lunch">Buổi trưa (11–14h)</option>
+              <option value="afternoon">Buổi chiều (14–17h30)</option>
+              <option value="evening">Buổi tối (17h30+)</option>
+              <option value="exact">Giờ cụ thể</option>
+            </select>
+            {t.mode === 'exact' && <input
+              type="time"
+              aria-label={`Giờ cụ thể cho ${item}`}
+              value={t.exactTime ?? '16:00'}
+              onChange={e => updateTiming({ exactTime: e.target.value || '16:00' })}
+              style={{ minHeight: 34, fontSize: 13, padding: '4px 8px', width: 112 }}
+            />}
+            {(draft.days ?? 1) > 1 && <select
+              aria-label={`Ngày cho ${item}`}
+              value={t.day ?? ''}
+              onChange={e => updateTiming({ day: e.target.value ? Number(e.target.value) : null })}
+              style={{ minHeight: 34, fontSize: 13, padding: '4px 8px' }}
+            >
+              <option value="">Ngày bất kỳ</option>
+              {Array.from({ length: draft.days ?? 1 }, (_, i) => (
+                <option key={i + 1} value={i + 1}>Ngày {i + 1}</option>
+              ))}
+            </select>}
+          </div>
+        })}
+      </div>}
     </div>
     <fieldset className="weights"><legend>Mức ưu tiên từ 0 đến 10</legend>{weightKeys.map(key => <label key={key}>
       <span>{weightLabels[key]}<output>{(draft.weights[key] / 10).toLocaleString('vi-VN')}/10</output></span>

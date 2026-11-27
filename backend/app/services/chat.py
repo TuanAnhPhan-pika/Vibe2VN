@@ -1,7 +1,7 @@
 import re
 from datetime import datetime, timedelta
 from app.services.intent_parser import plain
-from app.schemas import ChatDraft, PartyComposition, Preferences, Transport
+from app.schemas import ChatDraft, MustVisitTiming, PartyComposition, Preferences, Transport
 from app.timezones import VN
 
 QUESTIONS = {
@@ -13,6 +13,72 @@ QUESTIONS = {
     "budgetVnd": ("Ngân sách dự kiến cho cả đoàn khoảng bao nhiêu?", ["2 triệu", "5 triệu", "10 triệu", "Bỏ qua"]),
     "travelers": ("Đoàn mình có bao nhiêu người (có trẻ em hay người lớn tuổi không)?", ["2 người lớn", "4 người lớn", "Bỏ qua"]),
 }
+
+
+def _parse_timing_answer(message: str, max_days: int = 5) -> MustVisitTiming | None:
+    norm = plain(message).strip()
+    if not norm:
+        return None
+    day_num: int | None = None
+    if m_day := re.search(r"\bngay\s*(\d)\b", norm):
+        parsed_day = int(m_day[1])
+        if 1 <= parsed_day <= max(1, max_days):
+            day_num = parsed_day
+    if any(k in norm for k in ("tu dong", "linh hoat", "bo qua", "mac dinh", "luc nao cung duoc", "ngay nao cung duoc", "tu xep", "tu match")):
+        return MustVisitTiming(mode="any", day=day_num)
+    if m_clock := re.search(r"\b(\d{1,2})\s*(?::|h|gio)\s*(\d{2})?\s*(sang|chieu|toi|dem)?\b", norm):
+        hh = int(m_clock[1])
+        mm = int(m_clock[2] or 0)
+        period = m_clock[3] or ""
+        if period in ("chieu", "toi", "dem") and 1 <= hh <= 11:
+            hh += 12
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return MustVisitTiming(mode="exact", exactTime=f"{hh:02d}:{mm:02d}", day=day_num)
+    if any(k in norm for k in ("buoi sang", "sang")):
+        return MustVisitTiming(mode="morning", day=day_num)
+    if any(k in norm for k in ("buoi trua", "trua")):
+        return MustVisitTiming(mode="lunch", day=day_num)
+    if any(k in norm for k in ("buoi chieu", "chieu", "hoang hon")):
+        return MustVisitTiming(mode="afternoon", day=day_num)
+    if any(k in norm for k in ("buoi toi", "toi", "ban dem", "dem")):
+        return MustVisitTiming(mode="evening", day=day_num)
+    if day_num is not None:
+        return MustVisitTiming(mode="any", day=day_num)
+    return None
+
+
+def _extract_inline_must_visits(message: str, draft: ChatDraft) -> None:
+    for match in re.finditer(
+        r"(?:nhat dinh ghe|bat buoc ghe|phai ghe|phai di)\s+([^,.;\n]{2,60})",
+        message,
+        re.IGNORECASE,
+    ):
+        raw_clause = match[1].strip(" ,.;")
+        if not raw_clause:
+            continue
+        # Separate optional trailing time/day phrase from the place name
+        place_part = re.split(
+            r"\s+(?:luc|vao|buoi|sang|trua|chieu|toi|ngay\s+\d)\b",
+            raw_clause,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip(" ,.;")
+        if len(place_part) < 2:
+            continue
+        if place_part not in draft.mustVisit and len(draft.mustVisit) < 8:
+            draft.mustVisit.append(place_part)
+        timing_tail = raw_clause[len(place_part):].strip()
+        if timing_tail:
+            parsed = _parse_timing_answer(timing_tail, max_days=draft.days or 5)
+            if parsed is not None:
+                draft.mustVisitTimings[place_part] = parsed
+
+
+def _next_unasked_must_visit(draft: ChatDraft) -> str | None:
+    for item in draft.mustVisit:
+        if item not in draft.mustVisitTimings:
+            return item
+    return None
 
 
 def next_field(draft):
@@ -268,90 +334,107 @@ def chat(request):
         return {"reply": "Bạn có thể nhắn tự nhiên để chỉnh lịch ngay, ví dụ: “kéo dài tới 12h đêm”, “thêm bar chill và ăn đêm”, “đổi sang xe máy”, hoặc “tính lại lịch”.", "draft": draft.model_dump(), "nextField": None, "suggestions": ["Kéo dài tới 12h đêm", "Thêm bar chill & ăn đêm", "Đổi sang xe máy"], "readyToPlan": False}
     field = request.field or next_field(draft)
     try:
-        is_multi = (
-            bool(re.match(r"^(?:tu|xuat phat tu)\s+\S+", text))
-            or (
-                (len(message.split()) >= 5 or "\n" in message)
-                and any(k in text for k in ("tu ", "ngay", "dem", "xe may", "o to", "trieu", "thich", "muon", "nguoi lon", "tre em", "nguoi gia", "kinh phi"))
+        _extract_inline_must_visits(message, draft)
+        if field and field.startswith("mustVisitTiming:"):
+            target_place = field.split(":", 1)[1]
+            parsed_timing = _parse_timing_answer(message, max_days=draft.days or 5)
+            if parsed_timing is None:
+                raise ValueError()
+            draft.mustVisitTimings[target_place] = parsed_timing
+        else:
+            is_multi = (
+                bool(re.match(r"^(?:tu|xuat phat tu)\s+\S+", text))
+                or (
+                    (len(message.split()) >= 5 or "\n" in message)
+                    and any(k in text for k in ("tu ", "ngay", "dem", "xe may", "o to", "trieu", "thich", "muon", "nguoi lon", "tre em", "nguoi gia", "kinh phi"))
+                )
             )
-        )
-        if re.match(r"^(?:bo qua|dung mac dinh|mac dinh)$", text):
-            if field == "startAt":
-                draft.startAt = parse_date("ngày mai 07:00")
-            elif field == "days":
-                draft.days = 2
+            if re.match(r"^(?:bo qua|dung mac dinh|mac dinh)$", text):
+                if field == "startAt":
+                    draft.startAt = parse_date("ngày mai 07:00")
+                elif field == "days":
+                    draft.days = 2
+                elif field == "travelMode":
+                    draft.travelMode = "DRIVE"
+                    draft.transport = draft.transport or Transport(method="self")
+                elif field == "budgetVnd":
+                    draft.budgetVnd = 2_000_000 * max(1, draft.days or 1)
+                elif field == "travelers":
+                    draft.travelers = 2
+                    draft.partyComposition = draft.partyComposition or PartyComposition(adults=2, children=0, seniors=0)
+                else:
+                    raise ValueError()
+            elif re.match(r"^(?:xuat phat|bat dau)\s+(?:tai|o)\s+(.+)$", text) and draft.region:
+                m_origin = re.match(r"^(?:xuat phat|bat dau)\s+(?:tai|o)\s+(.+)$", message.strip(), re.I)
+                if m_origin:
+                    draft.origin = m_origin.group(1).strip()
+                    draft.maxOneWayKm = None
+            elif is_multi and (multi_hits := _apply_multi_fields(message, text, draft)):
+                _ = multi_hits
+            elif field in ("origin", "region"):
+                if len(message) < 2 or len(message) > 200:
+                    raise ValueError()
+                if message != getattr(draft, field):
+                    draft.maxOneWayKm = None
+                setattr(draft, field, message)
+            elif field == "startAt":
+                draft.startAt = parse_date(message)
             elif field == "travelMode":
-                draft.travelMode = "DRIVE"
-                draft.transport = draft.transport or Transport(method="self")
-            elif field == "budgetVnd":
-                draft.budgetVnd = 2_000_000 * max(1, draft.days or 1)
-            elif field == "travelers":
-                draft.travelers = 2
-                draft.partyComposition = draft.partyComposition or PartyComposition(adults=2, children=0, seniors=0)
-            else:
-                raise ValueError()
-        elif re.match(r"^(?:xuat phat|bat dau)\s+(?:tai|o)\s+(.+)$", text) and draft.region:
-            m_origin = re.match(r"^(?:xuat phat|bat dau)\s+(?:tai|o)\s+(.+)$", message.strip(), re.I)
-            if m_origin:
-                draft.origin = m_origin.group(1).strip()
-                draft.maxOneWayKm = None
-        elif is_multi and (multi_hits := _apply_multi_fields(message, text, draft)):
-            _ = multi_hits
-        elif field in ("origin", "region"):
-            if len(message) < 2 or len(message) > 200:
-                raise ValueError()
-            if message != getattr(draft, field):
-                draft.maxOneWayKm = None
-            setattr(draft, field, message)
-        elif field == "startAt":
-            draft.startAt = parse_date(message)
-        elif field == "travelMode":
-            if not mode:
-                raise ValueError()
-            if mode != draft.travelMode:
-                draft.maxOneWayKm = None
-                draft.transport = None
-            draft.travelMode = mode
-        elif field == "transport":
-            if any(word in text for word in ("thue xe tu lai", "thue tu lai")):
-                draft.transport = Transport(method="rental")
-            elif any(word in text for word in ("tu tuc", "xe rieng", "tu lai")):
-                draft.transport = Transport(method="self")
-            elif any(word in text for word in ("dat xe", "thue xe", "taxi")):
-                draft.transport = Transport(method="booked")
-            else:
-                raise ValueError()
-        elif field in ("days", "travelers", "maxOneWayKm", "budgetVnd"):
-            if field == "budgetVnd":
-                shorthand = re.search(r"(\d+)\s*(?:tr|trieu)\s*(\d+)", text)
-                if shorthand:
-                    digits = shorthand[2]
-                    value = (int(shorthand[1]) + int(digits) / (10 ** len(digits))) * 1_000_000
+                if not mode:
+                    raise ValueError()
+                if mode != draft.travelMode:
+                    draft.maxOneWayKm = None
+                    draft.transport = None
+                draft.travelMode = mode
+            elif field == "transport":
+                if any(word in text for word in ("thue xe tu lai", "thue tu lai")):
+                    draft.transport = Transport(method="rental")
+                elif any(word in text for word in ("tu tuc", "xe rieng", "tu lai")):
+                    draft.transport = Transport(method="self")
+                elif any(word in text for word in ("dat xe", "thue xe", "taxi")):
+                    draft.transport = Transport(method="booked")
+                else:
+                    raise ValueError()
+            elif field in ("days", "travelers", "maxOneWayKm", "budgetVnd"):
+                if field == "budgetVnd":
+                    shorthand = re.search(r"(\d+)\s*(?:tr|trieu)\s*(\d+)", text)
+                    if shorthand:
+                        digits = shorthand[2]
+                        value = (int(shorthand[1]) + int(digits) / (10 ** len(digits))) * 1_000_000
+                    else:
+                        match = re.search(r"\d+(?:[.,]\d+)*", text)
+                        if not match:
+                            raise ValueError()
+                        number = match[0]
+                        if re.search(r"\b(?:trieu|tr|million)\b|\d(?:trieu|tr)\b", text):
+                            value = float(number.replace(',', '.')) * 1_000_000
+                        elif re.search(r"\b(?:tram\s*(?:nghin|ngan|k))\b", text):
+                            value = float(number.replace(',', '.')) * 100_000
+                        elif re.search(r"(?:\b|\d)\s*(?:k|nghin|ngan)\b", text):
+                            value = float(number.replace(',', '.')) * 1_000
+                        else:
+                            value = float(number.replace('.', '').replace(',', ''))
                 else:
                     match = re.search(r"\d+(?:[.,]\d+)*", text)
                     if not match:
                         raise ValueError()
-                    number = match[0]
-                    if re.search(r"\b(?:trieu|tr|million)\b|\d(?:trieu|tr)\b", text):
-                        value = float(number.replace(',', '.')) * 1_000_000
-                    elif re.search(r"\b(?:tram\s*(?:nghin|ngan|k))\b", text):
-                        value = float(number.replace(',', '.')) * 100_000
-                    elif re.search(r"(?:\b|\d)\s*(?:k|nghin|ngan)\b", text):
-                        value = float(number.replace(',', '.')) * 1_000
-                    else:
-                        value = float(number.replace('.', '').replace(',', ''))
-            else:
-                match = re.search(r"\d+(?:[.,]\d+)*", text)
-                if not match:
+                    value = float(match[0].replace(',', '.'))
+                if field in ("days", "travelers") and not value.is_integer():
                     raise ValueError()
-                value = float(match[0].replace(',', '.'))
-            if field in ("days", "travelers") and not value.is_integer():
-                raise ValueError()
-            setattr(draft, field, value if field == "maxOneWayKm" else int(value))
-        elif field == "wishes" or (field is None and not any(w in text for w in ("tao lich", "lap lich", "bat dau"))):
-            draft.wishes = message
+                setattr(draft, field, value if field == "maxOneWayKm" else int(value))
+            elif field == "wishes" or (field is None and not any(w in text for w in ("tao lich", "lap lich", "bat dau"))):
+                draft.wishes = message
         draft = ChatDraft.model_validate(draft.model_dump())
     except (ValueError, OverflowError):
+        if field and field.startswith("mustVisitTiming:"):
+            target_place = field.split(":", 1)[1]
+            return {
+                "reply": f"Mình chưa đọc được mốc giờ cho “{target_place}”. Bạn chọn Sáng / Trưa / Chiều / Tối, nhập giờ (vd 16:30 hoặc Ngày 2 16:30), hay bấm Tự động nhé.",
+                "draft": request.draft.model_dump(),
+                "nextField": field,
+                "suggestions": ["Tự động (linh hoạt)", "Buổi sáng", "Buổi trưa", "Buổi chiều", "Buổi tối"],
+                "readyToPlan": False,
+            }
         question, suggestions = QUESTIONS.get(field, ("Hãy nhập mong muốn ngắn gọn.", []))
         return {"reply": f"Mình chưa đọc được giá trị phù hợp. {question}", "draft": request.draft.model_dump(), "nextField": field, "suggestions": suggestions, "readyToPlan": False}
     ISLAND_REGIONS = ("phu quoc", "con dao", "ly son", "cat ba", "nam du", "phu quy")
@@ -377,6 +460,19 @@ def chat(request):
         question, suggestions = QUESTIONS[field]
         merged_suggestions = [*island_suggestion, *[s for s in suggestions if s not in island_suggestion]]
         return {"reply": f"{island_note}{question}", "draft": draft.model_dump(), "nextField": field, "suggestions": merged_suggestions, "readyToPlan": False}
+    if pending_place := _next_unasked_must_visit(draft):
+        day_hint = f" và ngày mấy (1–{draft.days})" if (draft.days or 1) > 1 else ""
+        timing_suggestions = ["Tự động (linh hoạt)", "Buổi sáng", "Buổi trưa", "Buổi chiều", "Buổi tối"]
+        return {
+            "reply": (
+                f"{island_note}Bạn muốn ghé điểm bắt buộc “{pending_place}” vào khung giờ nào{day_hint}? "
+                "Bạn có thể chọn buổi, nhập giờ cụ thể (vd 16:30 hoặc Ngày 2 16:30), hoặc chọn Tự động để mình tự sắp xếp hợp lý."
+            ),
+            "draft": draft.model_dump(),
+            "nextField": f"mustVisitTiming:{pending_place}",
+            "suggestions": timing_suggestions,
+            "readyToPlan": False,
+        }
     if draft.maxOneWayKm is None:
         draft.maxOneWayKm = 1500
     Preferences.model_validate({**draft.model_dump(), "tripEnd": draft.tripEnd or "destination"})

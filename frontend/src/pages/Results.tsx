@@ -25,10 +25,29 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
+import { Modal } from '../components/Modal'
 import { PlaceGallery } from '../components/PlaceGallery'
 import { TripMap } from '../components/TripMap'
 import { clock, date, km, money, placeAddress, weightKeys, weightLabels } from '../state'
-import type { GroupOffer, Mode, Place, Plan, ReplanAction, RouteLeg, VideoActivity, Weights } from '../types'
+import type { GroupOffer, Mode, MustVisitTiming, MustVisitTimingMode, Place, Plan, ReplanAction, RouteLeg, Stop, VideoActivity, Weights } from '../types'
+
+const TIMING_LABELS: Record<MustVisitTimingMode, string> = {
+  any: 'Linh hoạt',
+  morning: 'Buổi sáng',
+  lunch: 'Buổi trưa',
+  afternoon: 'Buổi chiều',
+  evening: 'Buổi tối',
+  exact: 'Giờ cụ thể',
+}
+
+function formatTimingBadge(timing?: MustVisitTiming): string | null {
+  if (!timing) return null
+  const parts: string[] = []
+  if (timing.day) parts.push(`Ngày ${timing.day}`)
+  if (timing.mode === 'exact' && timing.exactTime) parts.push(timing.exactTime)
+  else if (timing.mode !== 'any') parts.push(TIMING_LABELS[timing.mode])
+  return parts.length ? parts.join(' · ') : null
+}
 
 function Photo({ place }: { place: Place }) {
   const [url, setUrl] = useState<string | null>(null)
@@ -322,6 +341,7 @@ export function Results({
   const [view, setView] = useState<'itinerary' | 'evidence'>('itinerary')
   const [dayFilter, setDayFilter] = useState<number | null>(null)
   const [focusedLabel, setFocusedLabel] = useState<string | undefined>(undefined)
+  const [lockTarget, setLockTarget] = useState<{ stop: Stop; dayNum: number; timing: MustVisitTiming } | null>(null)
   const [fullMap, setFullMap] = useState(false)
   const [playIntro, setPlayIntro] = useState(false)
   const [introActive, setIntroActive] = useState(false)
@@ -673,10 +693,42 @@ export function Results({
                           {!historical && !stop.locked && <ReplaceStop place={stop.place} alternatives={alternatives} disabled={disabled} onAction={onAction} />}
                           <div className="stop-actions">
                             {!historical && <>
-                              <button disabled={disabled} className="text-button" onClick={() => onAction({ action: stop.locked ? 'unlock' : 'lock', placeId: stop.place.canonicalId })}>
-                                {stop.locked ? <LockKeyholeOpen size={14} /> : <LockKeyhole size={14} />}
-                                {stop.locked ? 'Bỏ bắt buộc' : 'Bắt buộc ghé'}
-                              </button>
+                              {stop.locked ? <>
+                                <button disabled={disabled} className="text-button" onClick={() => onAction({ action: 'unlock', placeId: stop.place.canonicalId })}>
+                                  <LockKeyholeOpen size={14} />Bỏ bắt buộc
+                                </button>
+                                <button
+                                  disabled={disabled}
+                                  className="text-button"
+                                  onClick={() => {
+                                    const existing = plan.preferences.mustVisitTimings?.[stop.place.canonicalId]
+                                      ?? plan.preferences.mustVisitTimings?.[stop.place.name]
+                                    setLockTarget({
+                                      stop,
+                                      dayNum: day.day,
+                                      timing: existing ?? { mode: 'exact', exactTime: clock(stop.arriveAt), day: plan.preferences.days > 1 ? day.day : null },
+                                    })
+                                  }}
+                                >
+                                  <LockKeyhole size={14} />
+                                  {formatTimingBadge(
+                                    plan.preferences.mustVisitTimings?.[stop.place.canonicalId]
+                                      ?? plan.preferences.mustVisitTimings?.[stop.place.name]
+                                  ) ?? 'Đổi giờ bắt buộc'}
+                                </button>
+                              </> : (
+                                <button
+                                  disabled={disabled}
+                                  className="text-button"
+                                  onClick={() => setLockTarget({
+                                    stop,
+                                    dayNum: day.day,
+                                    timing: { mode: 'any', exactTime: null, day: null },
+                                  })}
+                                >
+                                  <LockKeyhole size={14} />Bắt buộc ghé
+                                </button>
+                              )}
                               <button disabled={disabled || stop.locked} className="text-button" onClick={() => onAction({ action: 'remove', placeId: stop.place.canonicalId })}>
                                 <Trash2 size={14} />Bỏ điểm này
                               </button>
@@ -832,6 +884,115 @@ export function Results({
         </button>}
       </div>
     </footer>
+
+    {lockTarget && <Modal title="Chọn mốc thời gian điểm bắt buộc" onClose={() => setLockTarget(null)}>
+      <div style={{ display: 'grid', gap: 12 }}>
+        <p style={{ margin: 0, fontSize: 14 }}>
+          Bạn muốn ghé <strong>{lockTarget.stop.place.name}</strong> vào khung giờ nào khi tính lại lịch?
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {([
+            ['any', 'Tự động (linh hoạt)'],
+            ['morning', 'Sáng (07–11h)'],
+            ['lunch', 'Trưa (11–14h)'],
+            ['afternoon', 'Chiều (14–17h30)'],
+            ['evening', 'Tối (17h30+)'],
+            ['exact', 'Giờ cụ thể'],
+          ] as [MustVisitTimingMode, string][]).map(([mode, label]) => {
+            const active = lockTarget.timing.mode === mode
+            return <button
+              key={mode}
+              type="button"
+              onClick={() => setLockTarget(prev => prev ? {
+                ...prev,
+                timing: {
+                  ...prev.timing,
+                  mode,
+                  exactTime: mode === 'exact' ? (prev.timing.exactTime || clock(prev.stop.arriveAt)) : null,
+                },
+              } : null)}
+              style={{
+                padding: '7px 12px',
+                borderRadius: 999,
+                border: active ? '1px solid #0f766e' : '1px solid #cbd5e1',
+                background: active ? '#0f766e' : '#fff',
+                color: active ? '#fff' : '#0f172a',
+                fontSize: 13,
+                fontWeight: active ? 600 : 500,
+                cursor: 'pointer',
+              }}
+            >
+              {label}
+            </button>
+          })}
+          <button
+            type="button"
+            onClick={() => setLockTarget(prev => prev ? {
+              ...prev,
+              timing: {
+                mode: 'exact',
+                exactTime: clock(prev.stop.arriveAt),
+                day: plan.preferences.days > 1 ? prev.dayNum : null,
+              },
+            } : null)}
+            style={{
+              padding: '7px 12px',
+              borderRadius: 999,
+              border: '1px solid #cbd5e1',
+              background: '#f8fafc',
+              color: '#0f172a',
+              fontSize: 13,
+              cursor: 'pointer',
+            }}
+          >
+            Giữ giờ hiện tại ({clock(lockTarget.stop.arriveAt)})
+          </button>
+        </div>
+        {lockTarget.timing.mode === 'exact' && <label style={{ display: 'grid', gap: 4, fontSize: 13 }}>
+          Nhập giờ muốn ghé
+          <input
+            type="time"
+            value={lockTarget.timing.exactTime ?? clock(lockTarget.stop.arriveAt)}
+            onChange={e => setLockTarget(prev => prev ? {
+              ...prev,
+              timing: { ...prev.timing, exactTime: e.target.value || clock(prev.stop.arriveAt) },
+            } : null)}
+            style={{ width: 140, padding: '6px 10px', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: 14 }}
+          />
+        </label>}
+        {plan.preferences.days > 1 && <label style={{ display: 'grid', gap: 4, fontSize: 13 }}>
+          Ngày muốn ghé (tùy chọn)
+          <select
+            value={lockTarget.timing.day ?? ''}
+            onChange={e => setLockTarget(prev => prev ? {
+              ...prev,
+              timing: { ...prev.timing, day: e.target.value ? Number(e.target.value) : null },
+            } : null)}
+            style={{ width: 180, padding: '6px 10px', borderRadius: 8, border: '1px solid #cbd5e1', fontSize: 14 }}
+          >
+            <option value="">Ngày bất kỳ</option>
+            {Array.from({ length: plan.preferences.days }, (_, i) => (
+              <option key={i + 1} value={i + 1}>Ngày {i + 1}</option>
+            ))}
+          </select>
+        </label>}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+          <button type="button" className="text-button" onClick={() => setLockTarget(null)}>Hủy</button>
+          <button
+            type="button"
+            className="primary"
+            disabled={disabled}
+            onClick={() => {
+              const target = lockTarget
+              setLockTarget(null)
+              onAction({ action: 'lock', placeId: target.stop.place.canonicalId, timing: target.timing })
+            }}
+          >
+            Khóa &amp; Tính lại lịch
+          </button>
+        </div>
+      </div>
+    </Modal>}
 
     {introActive && !mapOverlayVisible && (
       <button type="button" className="layla-skip-intro-btn" onClick={finishIntro}>

@@ -48,6 +48,13 @@ class TripDistance(Schema):
 
 PaceMode = Literal["relaxed", "balanced", "packed"]
 SessionName = Literal["morning", "afternoon", "evening"]
+MustVisitTimingMode = Literal["any", "morning", "lunch", "afternoon", "evening", "exact"]
+
+
+class MustVisitTiming(Schema):
+    mode: MustVisitTimingMode = "any"
+    exactTime: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    day: int | None = Field(default=None, ge=1, le=5)
 TimeSlotName = Literal["early_morning", "morning", "lunch", "afternoon", "sunset", "evening", "night", "any"]
 
 
@@ -93,6 +100,7 @@ class Preferences(Schema):
     weights: Weights = Field(default_factory=Weights)
     wishes: str = Field(default="", max_length=2000)
     mustVisit: list[str] = Field(default_factory=list, max_length=8)
+    mustVisitTimings: dict[str, MustVisitTiming] = Field(default_factory=dict)
     avoid: list[str] = Field(default_factory=list, max_length=20)
     useDemoVideo: bool = False
 
@@ -419,6 +427,7 @@ class ReplanRequest(Schema):
     travelMode: Mode | None = None
     replacementPlaceId: str | None = None
     preferences: Preferences | None = None
+    timing: MustVisitTiming | None = None
 
 
 class MatrixRequest(Schema):
@@ -488,6 +497,7 @@ class ChatDraft(Schema):
     accessibilityNotes: list[str] = Field(default_factory=list, max_length=12)
     wishes: str = Field(default="", max_length=2000)
     mustVisit: list[str] = Field(default_factory=list, max_length=8)
+    mustVisitTimings: dict[str, MustVisitTiming] = Field(default_factory=dict)
     avoid: list[str] = Field(default_factory=list, max_length=20)
     budgetHard: bool = False
     weights: Weights = Field(default_factory=Weights)
@@ -523,7 +533,15 @@ class ChatTurn(Schema):
 class ChatRequest(Schema):
     message: str = Field(min_length=1, max_length=2000)
     draft: ChatDraft
-    field: Literal["origin", "region", "startAt", "days", "travelMode", "transport", "maxOneWayKm", "budgetVnd", "travelers", "wishes"] | None = None
+    field: str | None = Field(default=None, max_length=120)
     hasPlan: bool = False
     history: list[ChatTurn] = Field(default_factory=list, max_length=10)
     planSummary: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("field")
+    @classmethod
+    def valid_chat_field(cls, value):
+        allowed = {"origin", "region", "startAt", "days", "travelMode", "transport", "maxOneWayKm", "budgetVnd", "travelers", "wishes"}
+        if value is not None and value not in allowed and not value.startswith("mustVisitTiming:"):
+            raise ValueError("Trường hội thoại không hợp lệ.")
+        return value

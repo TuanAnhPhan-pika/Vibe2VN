@@ -7,9 +7,41 @@ from app.domain.experience import brand_key, infer_time_contexts, is_temple_plac
 from app.domain.route_opening_check import BUFFER_MINUTES, usable_leg, verify_visit, visit_window
 from app.domain.visit_cost import transport_cost, trip_price
 from app.errors import PlannerError
-from app.schemas import DayPlan, Place, PlanStop, Preferences, RouteMatrix, Totals
+from app.schemas import DayPlan, MustVisitTiming, Place, PlanStop, Preferences, RouteMatrix, Totals
 from app.services.intent_parser import plain
 from app.timezones import VN
+
+
+def _must_visit_timing_for(place: Place, prefs: Preferences) -> MustVisitTiming | None:
+    timings = prefs.mustVisitTimings or {}
+    if not timings:
+        return None
+    if place.canonicalId in timings:
+        return timings[place.canonicalId]
+    target_name = plain(place.name)
+    for key, timing in timings.items():
+        if key == place.name or plain(key) == target_name:
+            return timing
+    return None
+
+
+def _must_visit_bounds(timing: MustVisitTiming | None, day_start, day_end):
+    if timing is None or timing.mode == "any":
+        return None
+    base = day_start.replace(hour=0, minute=0, second=0, microsecond=0)
+    if timing.mode == "morning":
+        return base + timedelta(hours=7), base + timedelta(hours=11)
+    if timing.mode == "lunch":
+        return base + timedelta(hours=11), base + timedelta(hours=14)
+    if timing.mode == "afternoon":
+        return base + timedelta(hours=14), base + timedelta(hours=17, minutes=30)
+    if timing.mode == "evening":
+        return base + timedelta(hours=17, minutes=30), day_end
+    if timing.mode == "exact" and timing.exactTime:
+        hh, mm = (int(part) for part in timing.exactTime.split(":", 1))
+        target = base + timedelta(hours=hh, minutes=mm)
+        return target, target + timedelta(minutes=30)
+    return None
 
 
 def _initial_day_clock(day_start, day_end, current, stop_index: int, *, day_index: int = 0):
@@ -222,6 +254,10 @@ async def schedule(
             prev_kind = venue_kind(stops[-1].place) if stops else None
             for place in remaining.values():
                 required = place.canonicalId in locked
+                req_timing = _must_visit_timing_for(place, prefs) if required else None
+                if required and req_timing and req_timing.day is not None and req_timing.day != day_index + 1:
+                    continue
+                req_bounds = _must_visit_bounds(req_timing, day_start, day_end) if required else None
                 if not required and place.groupOffer and place.groupOffer.groupIndex in covered_groups:
                     continue
                 if not required and place.dataStatus != "fixture":
@@ -282,12 +318,16 @@ async def schedule(
                     night_floor = day_start.replace(hour=18, minute=0, second=0, microsecond=0)
                     if day_end >= night_floor and earliest_base < night_floor:
                         earliest_base = night_floor
+                if req_bounds is not None and earliest_base < req_bounds[0]:
+                    earliest_base = req_bounds[0]
                 slot = visit_window(place, earliest_base, day_end)
-                if slot is None and paced_current > current and not _is_night_only_place(place) and not ("morning" not in sessions and not is_meal_venue):
+                if slot is None and paced_current > current and req_bounds is None and not _is_night_only_place(place) and not ("morning" not in sessions and not is_meal_venue):
                     slot = visit_window(place, current + timedelta(seconds=estimated.durationSeconds, minutes=BUFFER_MINUTES), day_end)
                 if slot is None:
                     continue
                 arrival, closing = slot
+                if req_bounds is not None and arrival > req_bounds[1]:
+                    continue
                 if not required and place.dataStatus != "fixture" and not food_tour_mode and is_meal_venue and any(
                     venue_kind(prev.place) in {"restaurant", "seafood"}
                     and abs((arrival - prev.arriveAt).total_seconds()) < 3 * 3600
@@ -344,7 +384,30 @@ async def schedule(
                         time_adj += 15.0
                 utility = place.score + coverage_bonus + time_adj - repeat_penalty - inbound_minutes * 0.15 - detour_minutes * 0.15 - 30 * overrun / prefs.budgetVnd
                 # Try the earliest-closing required stop first, then compare optional stops by utility.
-                priority = (not required, closing if required else day_end, -utility, place.canonicalId)
+                # If a timed required stop is still far in the future (>75m away), let earlier stops fit first
+                # as long as they won't make us miss the required stop's window.
+                defer_timed_req = (
+                    required
+                    and req_bounds is not None
+                    and (req_bounds[0] - (paced_current + timedelta(seconds=estimated.durationSeconds, minutes=BUFFER_MINUTES))).total_seconds() > 75 * 60
+                )
+                # Ensure optional stops do not overrun an upcoming timed required stop on this day.
+                if not required:
+                    opt_depart = arrival + timedelta(minutes=place.visitDurationMinutes)
+                    overruns_timed = False
+                    for other in remaining.values():
+                        if other.canonicalId not in locked:
+                            continue
+                        ot = _must_visit_timing_for(other, prefs)
+                        if ot and ot.day is not None and ot.day != day_index + 1:
+                            continue
+                        ob = _must_visit_bounds(ot, day_start, day_end)
+                        if ob is not None and opt_depart + timedelta(minutes=30) > ob[1]:
+                            overruns_timed = True
+                            break
+                    if overruns_timed:
+                        continue
+                priority = (defer_timed_req or not required, closing if required else day_end, -utility, place.canonicalId)
                 jump_to_evening = (not required) and (current.hour < 16) and (arrival.hour >= 17 and inbound_minutes >= 120)
                 options.append((priority, place, detour_minutes, best_match, jump_to_evening))
             sorted_options = sorted(options, key=lambda item: item[0])
@@ -368,10 +431,20 @@ async def schedule(
                         )
                         if night_start > start_clock and day_end >= day_start.replace(hour=18, minute=0, second=0, microsecond=0):
                             start_clock = night_start
+                    place_req_timing = _must_visit_timing_for(place, prefs) if place.canonicalId in locked else None
+                    place_req_bounds = _must_visit_bounds(place_req_timing, day_start, day_end) if place_req_timing else None
+                    if place_req_bounds is not None:
+                        timed_start = place_req_bounds[0] - timedelta(
+                            seconds=matrix.get((location, place.canonicalId)).durationSeconds, minutes=BUFFER_MINUTES
+                        )
+                        if timed_start > start_clock:
+                            start_clock = timed_start
                     visit, reason = await verify_visit(routes, place, prefs, location, start_id, start_clock, day_end, end_id=end_id)
                     if reason:
                         explanations.append(reason)
                     if visit is None:
+                        continue
+                    if place_req_bounds is not None and visit.arrive > place_req_bounds[1]:
                         continue
                     cost = trip_price(place.price, prefs.travelers)
                     estimate = None if prefs.budgetHard else trip_price(place.reportedSpend, prefs.travelers)
@@ -454,9 +527,13 @@ async def schedule(
             if len(stops) >= max_stops_today:
                 break
         if stops:
-            should_reorder = not has_live_candidates or any(
-                s.place.openingHoursQuality == "CURRENT_NEXT_7_DAYS" for s in stops
+            has_timed_lock = any(
+                s.locked and _must_visit_bounds(_must_visit_timing_for(s.place, prefs), day_start, day_end) is not None
+                for s in stops
             )
+            should_reorder = not has_timed_lock and (not has_live_candidates or any(
+                s.place.openingHoursQuality == "CURRENT_NEXT_7_DAYS" for s in stops
+            ))
             if should_reorder:
                 reordered, final_return, change = await improve_day_order(
                     stops, last_return, day_start, day_end, start_id, prefs, routes, matrix, end_id=end_id,
