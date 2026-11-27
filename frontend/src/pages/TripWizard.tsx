@@ -343,7 +343,12 @@ export default function TripWizard() {
         return match?.[2].trim() === requestedName ? match[1] + place.id : clause
       }).join('')
       const mustVisit = previous.mustVisit.map(name => name === requestedName ? place.id : name)
-      return { ...previous, wishes, mustVisit: [...new Set(mustVisit)] }
+      const nextTimings = { ...(previous.mustVisitTimings ?? {}) }
+      if (requestedName in nextTimings) {
+        nextTimings[place.id] = nextTimings[requestedName]
+        delete nextTimings[requestedName]
+      }
+      return { ...previous, wishes, mustVisit: [...new Set(mustVisit)], mustVisitTimings: nextTimings }
     })
     setError(null)
     add('assistant', `Đã xác nhận ${place.name}. Bấm nút lập lịch để áp dụng địa điểm này.`)

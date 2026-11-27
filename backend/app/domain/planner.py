@@ -218,7 +218,15 @@ async def schedule(
         for stop_idx in range(max_stops_today + 2):
             day_visit_minutes = sum(s.visitDurationMinutes for s in stops)
             units_used = sum(max(1, s.place.activityWeight) for s in stops)
-            has_remaining_locked = any(p.canonicalId in locked for p in remaining.values())
+            has_remaining_locked = any(
+                p.canonicalId in locked
+                and (
+                    (lt := _must_visit_timing_for(p, prefs)) is None
+                    or lt.day is None
+                    or lt.day == day_index + 1
+                )
+                for p in remaining.values()
+            )
             has_any_meal_today = any(venue_kind(s.place) in {"restaurant", "seafood"} for s in stops)
             has_remaining_meal = any(venue_kind(p) in {"restaurant", "seafood"} for p in remaining.values())
             has_dinner_today = _has_meal_in_window(stops, 17.0, 21.5)
@@ -405,7 +413,12 @@ async def schedule(
                         if ot and ot.day is not None and ot.day != day_index + 1:
                             continue
                         ob = _must_visit_bounds(ot, day_start, day_end)
-                        if ob is not None and opt_depart + timedelta(minutes=30) > ob[1]:
+                        # Only guard against overrunning a timed required stop whose window is still ahead today.
+                        if (
+                            ob is not None
+                            and current < ob[1] - timedelta(minutes=30)
+                            and opt_depart + timedelta(minutes=30) > ob[1]
+                        ):
                             overruns_timed = True
                             break
                     if overruns_timed:

@@ -8,7 +8,13 @@ from app.config import Settings
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy
 from app.schemas import ChatDraft, ChatRequest, Preferences, Transport
-from app.services.chat import QUESTIONS, chat, next_field
+from app.services.chat import (
+    QUESTIONS,
+    _extract_inline_must_visits,
+    _next_unasked_must_visit,
+    chat,
+    next_field,
+)
 from app.services.intent_parser import plain
 from app.timezones import VN
 
@@ -314,8 +320,8 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
 
 
 async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: str = "local") -> dict:
-    # Layer 1: Fast-path for standard quick-reply buttons (0 tokens)
-    if _is_fast_path(request.message):
+    # Layer 1: Fast-path for standard quick-reply buttons & must-visit timing answers (0 tokens)
+    if (request.field and request.field.startswith("mustVisitTiming:")) or _is_fast_path(request.message):
         return chat(request)
 
     # Layer 2: Pre-filter obvious off-topic or prompt-injection attempts (0 tokens)
@@ -354,6 +360,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
 
     try:
         draft = _merge_patch(request.draft, llm_result.get("draftPatch") or {}, message=request.message)
+        _extract_inline_must_visits(request.message, draft)
     except Exception:
         return chat(request)
 
@@ -397,6 +404,19 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
             "draft": draft.model_dump(),
             "nextField": nxt,
             "suggestions": list(dict.fromkeys(merged_sugg))[:5],
+            "readyToPlan": False,
+        }
+
+    if pending_place := _next_unasked_must_visit(draft):
+        day_hint = f" và ngày mấy (1–{draft.days})" if (draft.days or 1) > 1 else ""
+        return {
+            "reply": (
+                f"{island_note}Bạn muốn ghé điểm bắt buộc “{pending_place}” vào khung giờ nào{day_hint}? "
+                "Bạn có thể chọn buổi, nhập giờ cụ thể (vd 16:30 hoặc Ngày 2 16:30), hoặc chọn Tự động để mình tự sắp xếp hợp lý."
+            ),
+            "draft": draft.model_dump(),
+            "nextField": f"mustVisitTiming:{pending_place}",
+            "suggestions": ["Tự động (linh hoạt)", "Buổi sáng", "Buổi trưa", "Buổi chiều", "Buổi tối"],
             "readyToPlan": False,
         }
 
