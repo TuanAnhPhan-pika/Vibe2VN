@@ -436,15 +436,45 @@ async def schedule(
                     if overruns_timed:
                         continue
                 priority = (is_deferred, not required, closing if required else day_end, -utility, place.canonicalId)
-                jump_to_evening = is_deferred or ((not required) and (current.hour < 16) and (arrival.hour >= 17 and inbound_minutes >= 120))
-                options.append((priority, place, detour_minutes, best_match, jump_to_evening))
+                jump_to_evening = is_deferred or (
+                    (not required)
+                    and (current.hour < 16)
+                    and ((arrival.hour >= 16 and inbound_minutes >= 120) or wait_minutes >= 120)
+                )
+                options.append((priority, place, detour_minutes, best_match, jump_to_evening, arrival))
             sorted_options = sorted(options, key=lambda item: item[0])
             if not (over_unit_budget and need_forced_dinner):
                 daytime_options = [opt for opt in sorted_options if not opt[4]]
                 if daytime_options:
                     sorted_options = [*daytime_options, *(opt for opt in sorted_options if opt[4])]
+                elif (
+                    sorted_options
+                    and has_live_candidates
+                    and clock_jumps < 2
+                    and current.hour < 15
+                    and len(stops) < max_stops_today
+                ):
+                    # All currently available options require a long wait (>= 2h) or late-afternoon/evening jump.
+                    # Before skipping lunch/afternoon, check if a remaining meal venue was only blocked by
+                    # the 3-hour meal gap and can be visited earlier than the long-wait jump.
+                    meal_stops = [s for s in stops if venue_kind(s.place) in {"restaurant", "seafood"}]
+                    has_more_meals = (
+                        len(meal_stops) < max_meals
+                        and any(venue_kind(p) in {"restaurant", "seafood"} for p in remaining.values())
+                    )
+                    if meal_stops and has_more_meals:
+                        cooldown_end = meal_stops[-1].arriveAt + timedelta(hours=3)
+                        earliest_jump_arrival = min(opt[5] for opt in sorted_options)
+                        if (
+                            cooldown_end > current
+                            and cooldown_end < earliest_jump_arrival - timedelta(minutes=45)
+                            and cooldown_end < day_end - timedelta(minutes=60)
+                        ):
+                            current = cooldown_end
+                            clock_jumps += 1
+                            continue
             chosen = None
-            for _, place, detour_minutes, activity, _ in sorted_options:
+            for _, place, detour_minutes, activity, _, _ in sorted_options:
                 try:
                     start_clock = paced_current if visit_window(place, paced_current + timedelta(seconds=(matrix.get((location, place.canonicalId)).durationSeconds), minutes=BUFFER_MINUTES), day_end) is not None else current
                     if "morning" not in sessions and venue_kind(place) not in {"restaurant", "seafood"}:
@@ -512,7 +542,7 @@ async def schedule(
                     if visit.arrive > visit.earliest:
                         explanations.append(f"Chờ tới {visit.arrive:%H:%M} để {place.name} mở cửa; đã tính đủ {place.visitDurationMinutes} phút ghé thăm.")
                     longer = next(
-                        (other for _, other, detour, _, _ in options
+                        (other for _, other, detour, _, _, _ in options
                          if other.score > place.score and detour >= detour_minutes + 15),
                         None,
                     )

@@ -564,3 +564,97 @@ async def test_locked_evening_stop_does_not_delay_morning_departure():
     assert stops[0].arriveAt.hour < 11
     oc_stop = next(s for s in stops if s.place.canonicalId == oc_dem.canonicalId)
     assert oc_stop.arriveAt.hour >= 17
+
+
+async def test_planner_does_not_skip_lunch_for_late_opening_sunset_bar():
+    from app.domain.planner import schedule
+    from app.schemas import Location, OpenWindow, Place, Preferences, RouteLeg
+    from app.timezones import VN
+
+    start = datetime(2026, 11, 29, 8, 15, tzinfo=VN)
+    morning_open = [OpenWindow(start=datetime(2026, 11, 29, 7, 0, tzinfo=VN), end=datetime(2026, 11, 29, 22, 0, tzinfo=VN))]
+    bar_open = [OpenWindow(start=datetime(2026, 11, 29, 16, 20, tzinfo=VN), end=datetime(2026, 11, 29, 23, 0, tzinfo=VN))]
+    mk = lambda cid, name, cat, tags, lat, win, dur=45, score=80, role=None: Place(
+        canonicalId=cid, name=name, category=cat, location=Location(lat=lat, lng=108.44),
+        address="Đà Lạt", tags=tags, rating=4.6, ratingCount=900, openWindows=win,
+        visitDurationMinutes=dur, score=score, mealRole=role, dataStatus="live", sources=[],
+    )
+    breakfast = mk("goong:pho", "Phở Na", "catering.restaurant", ["food", "restaurant"], 11.94, morning_open, dur=60, score=85, role="breakfast")
+    cafe = mk("goong:cafe", "Tiệm cà phê Cheo veooo", "catering.cafe", ["cafe"], 11.95, morning_open, dur=45, score=82)
+    lunch = mk("goong:lunch", "Cơm Niêu Đà Lạt", "catering.restaurant", ["food", "restaurant"], 11.96, morning_open, dur=60, score=80, role="lunch")
+    bar = mk("goong:bar", "420 Sunset cocktail bar DaLat", "catering.bar", ["bar", "nightlife"], 11.97, bar_open, dur=45, score=88)
+    origin_id, dest_id = "goong:origin", "goong:dest"
+    ids = [origin_id, dest_id, breakfast.canonicalId, cafe.canonicalId, lunch.canonicalId, bar.canonicalId]
+
+    def make_leg(a, b, dep):
+        return RouteLeg(
+            fromPlaceId=a, toPlaceId=b, mode="TWO_WHEELER", departureTime=dep,
+            distanceMeters=2500, durationSeconds=600, routeStatus="OK", source="goong_routes",
+        )
+
+    matrix = {(a, b): make_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return make_leg(a, b, dep)
+
+    prefs = Preferences(
+        origin="Đà Lạt", region="Đà Lạt", days=1, startAt=start, dayEndHour=22,
+        maxOneWayKm=50, budgetVnd=2_000_000, travelers=2, travelMode="TWO_WHEELER",
+        tripEnd="destination", useDemoVideo=False,
+    )
+    days, _, _, _ = await schedule([breakfast, cafe, lunch, bar], prefs, set(), origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    ids_order = [s.place.canonicalId for s in days[0].stops]
+    assert lunch.canonicalId in ids_order
+    assert bar.canonicalId in ids_order
+    assert ids_order.index(lunch.canonicalId) < ids_order.index(bar.canonicalId)
+    lunch_stop = next(s for s in days[0].stops if s.place.canonicalId == lunch.canonicalId)
+    assert 11 <= lunch_stop.arriveAt.hour <= 13
+
+
+async def test_long_wait_before_late_venue_shifts_leg_departure_for_rest_gap():
+    from app.domain.planner import schedule
+    from app.schemas import Location, OpenWindow, Place, Preferences, RouteLeg
+    from app.timezones import VN
+
+    start = datetime(2026, 11, 29, 9, 30, tzinfo=VN)
+    cafe_open = [OpenWindow(start=datetime(2026, 11, 29, 7, 0, tzinfo=VN), end=datetime(2026, 11, 29, 22, 0, tzinfo=VN))]
+    bar_open = [OpenWindow(start=datetime(2026, 11, 29, 16, 20, tzinfo=VN), end=datetime(2026, 11, 29, 23, 0, tzinfo=VN))]
+    cafe = Place(
+        canonicalId="goong:cafe", name="Tiệm cà phê Cheo veooo", category="catering.cafe",
+        location=Location(lat=11.95, lng=108.44), address="Đà Lạt", tags=["cafe"],
+        rating=4.6, ratingCount=900, openWindows=cafe_open, visitDurationMinutes=45,
+        score=82, dataStatus="live", sources=[],
+    )
+    bar = Place(
+        canonicalId="goong:bar", name="420 Sunset cocktail bar DaLat", category="catering.bar",
+        location=Location(lat=11.97, lng=108.44), address="Đà Lạt", tags=["bar", "nightlife"],
+        rating=4.6, ratingCount=524, openWindows=bar_open, visitDurationMinutes=45,
+        score=88, dataStatus="live", sources=[],
+    )
+    origin_id, dest_id = "goong:origin", "goong:dest"
+    ids = [origin_id, dest_id, cafe.canonicalId, bar.canonicalId]
+
+    def make_leg(a, b, dep):
+        return RouteLeg(
+            fromPlaceId=a, toPlaceId=b, mode="TWO_WHEELER", departureTime=dep,
+            distanceMeters=8400, durationSeconds=1500, routeStatus="OK", source="goong_routes",
+        )
+
+    matrix = {(a, b): make_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return make_leg(a, b, dep)
+
+    prefs = Preferences(
+        origin="Đà Lạt", region="Đà Lạt", days=1, startAt=start, dayEndHour=22,
+        maxOneWayKm=50, budgetVnd=2_000_000, travelers=2, travelMode="TWO_WHEELER",
+        tripEnd="destination", useDemoVideo=False,
+    )
+    days, _, _, _ = await schedule([cafe, bar], prefs, set(), origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    stops = days[0].stops
+    assert [s.place.canonicalId for s in stops] == [cafe.canonicalId, bar.canonicalId]
+    gap_minutes = (stops[1].leg.departureTime - stops[0].departAt).total_seconds() / 60
+    assert gap_minutes >= 120
+    assert stops[1].leg.departureTime.hour == 15 and stops[1].leg.departureTime.minute == 50

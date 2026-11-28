@@ -62,6 +62,13 @@ async def verify_visit(
     if arrive is None:
         return None, f"Không ghé {place.name} ở khung này: không đủ giờ mở cửa cho toàn bộ lượt thăm."
     depart = arrive + timedelta(minutes=place.visitDurationMinutes)
+    if arrive > earliest + timedelta(minutes=15):
+        realistic_departure = max(
+            departure,
+            arrive - timedelta(seconds=leg.durationSeconds, minutes=BUFFER_MINUTES),
+        )
+        if realistic_departure > leg.departureTime:
+            leg = leg.model_copy(update={"departureTime": realistic_departure})
     return_leg = await routes.quote(place.canonicalId, end_id or origin_id, prefs.travelMode, depart)
     if not usable_leg(return_leg, prefs.travelMode):
         return None, None
