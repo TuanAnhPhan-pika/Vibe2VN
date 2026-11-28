@@ -58,7 +58,44 @@ async def replan(request, pipeline):
         prefs = prefs.model_copy(update={"mustVisit": sorted(locks), "mustVisitTimings": timings})
     if len(prefs.mustVisit) > 8 or len(prefs.avoid) > 20:
         raise PlannerError("TOO_MANY_CONSTRAINTS", "Chuyến đi hỗ trợ tối đa 8 điểm bắt buộc và 20 điểm cần tránh.", 422)
-    fresh = await pipeline.generate(prefs, dna=old.dna, version=old.itineraryVersion + 1, video_source=old.videoSource)
+    preserve_actions = ("remove", "replace", "lock", "unlock")
+    kept_stop_ids = [
+        stop.place.canonicalId
+        for day in old.days
+        for stop in day.stops
+        if stop.place.canonicalId != (place_id if request.action in ("remove", "replace") else None)
+        and stop.place.canonicalId not in prefs.avoid
+    ]
+    if request.action == "replace" and request.replacementPlaceId:
+        priority_ids = [*kept_stop_ids, request.replacementPlaceId]
+    else:
+        priority_ids = kept_stop_ids
+    replan_pool_ids = list(dict.fromkeys([
+        *priority_ids,
+        *(
+            p.canonicalId
+            for p in old.candidates
+            if p.canonicalId != (place_id if request.action in ("remove", "replace") else None)
+            and p.canonicalId not in prefs.avoid
+        ),
+    ]))[:20]
+    provider_prefix = "fixture:" if pipeline.settings.demo_provider else f"{pipeline.settings.map_provider}:"
+    can_reuse_pool = (
+        request.action in preserve_actions
+        and len(replan_pool_ids) >= max(1, len(priority_ids))
+        and all(pid.startswith(provider_prefix) for pid in replan_pool_ids)
+    )
+    if can_reuse_pool:
+        fresh = await pipeline.build_plan(
+            prefs,
+            old.dna,
+            version=old.itineraryVersion + 1,
+            place_ids=replan_pool_ids,
+            preferred_ids=set(priority_ids),
+        )
+        fresh.videoSource = old.videoSource
+    else:
+        fresh = await pipeline.generate(prefs, dna=old.dna, version=old.itineraryVersion + 1, video_source=old.videoSource)
     new_stops = {s.place.canonicalId: s for d in fresh.days for s in d.stops}
     changes = []
     for pid, stop in old_stops.items():

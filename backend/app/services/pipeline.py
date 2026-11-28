@@ -89,7 +89,7 @@ class Pipeline:
     async def build_plan(
         self, prefs: Preferences, dna: ExperienceDNA, *,
         version: int = 1, changes: list[dict] | None = None, place_ids: list[str] | None = None,
-        trip: TripRoute | None = None,
+        trip: TripRoute | None = None, preferred_ids: set[str] | None = None,
     ) -> Plan:
         intent = parse_wishes(prefs)  # B
         trip = trip or await self.check_trip(prefs)  # C
@@ -161,6 +161,12 @@ class Pipeline:
             await tag_places_with_ai(selected, prefs.region, self.http)
             selected = rank(selected, dna, prefs, intent.soft_tags)
         selected = await semantic_match_places(selected, dna, prefs, self.http, locked)
+        if preferred_ids:
+            selected = [
+                p.model_copy(update={"score": round(p.score + 30.0, 2)}) if p.canonicalId in preferred_ids else p
+                for p in selected
+            ]
+            selected.sort(key=lambda p: (-p.score, p.canonicalId))
         if not selected and (prefs.tripEnd == "origin" or package_locks):
             if prefs.budgetHard and any(w.startswith("Loại ") for w in warnings):
                 raise PlannerError("NO_ALLOWED_PLACES", "Không có địa điểm nào có giá xác minh nằm trong ngân sách cứng. Hãy tắt ngân sách cứng hoặc tăng ngân sách.")
