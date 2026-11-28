@@ -3604,3 +3604,64 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.chat-log > .chat-video-banner {
+  margin: 0 0 14px;
+}
+
+/* Compact header, video banner & composer on shorter viewports (e.g. 720p/768p laptops) */
+@media (max-height: 780px) {
+  .layla-chat-header {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .chat-log > .chat-video-banner {
+    padding: 8px 12px;
+    margin-bottom: 10px;
+  }
+
+  .chat-video-banner-copy span {
+    display: none;
+  }
+
+  .composer-area {
+    padding-top: 6px;
+    padding-bottom: 8px;
+  }
+
+  .chat-readiness-bar {
+    padding: 6px 10px;
+    margin-bottom: 6px;
+  }
+
+  .suggestions {
+    margin-bottom: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .suggestions button {
+    min-height: 28px;
+    padding: 4px 10px;
+    white-space: nowrap;
+  }
+
+  .composer {
+    padding: 8px 10px 6px;
+  }
+
+  .composer textarea {
+    min-height: 34px;
+    line-height: 1.35;
+  }
+
+  .composer-note {
+    margin-top: 5px;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

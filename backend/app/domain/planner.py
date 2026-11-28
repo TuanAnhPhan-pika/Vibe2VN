@@ -88,9 +88,19 @@ def _time_context_adjustment(place: Place, arrival, stops: list[PlanStop], wishe
         if effective_hour >= 20.5:
             score += 6.0
     if contexts & {"sunset", "golden_hour"}:
-        score += 12.0 if 16.0 <= effective_hour <= 18.5 else (-10.0 if effective_hour < 14.0 else 0.0)
+        if 15.5 <= effective_hour <= 18.5:
+            score += 16.0
+        elif effective_hour < 14.5:
+            score -= 20.0
+        elif effective_hour >= 19.5:
+            score -= 12.0
     if contexts & {"morning", "sunrise"}:
-        score += 10.0 if effective_hour < 11.0 else (-10.0 if effective_hour >= 15.0 else 0.0)
+        if effective_hour <= 9.5:
+            score += 16.0
+        elif effective_hour < 11.0:
+            score += 8.0
+        elif effective_hour >= 14.0:
+            score -= 20.0
     if contexts & {"noon"}:
         score += 8.0 if 11.0 <= effective_hour <= 13.75 else 0.0
     kind = venue_kind(place)

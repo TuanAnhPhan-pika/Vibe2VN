@@ -429,35 +429,34 @@ export default function TripWizard() {
         </div>
       </header>
 
-      <div className="chat-video-banner">
-        <div className="chat-video-banner-icon" aria-hidden="true">
-          {sourceLink ? <Link2 size={16} /> : <FileVideo size={16} />}
-        </div>
-        <div className="chat-video-banner-copy">
-          {video || sourceLink ? <>
-            <strong>
-              Đã gắn video cảm hứng
-              {sourcePlatform && <span className={`platform-badge ${sourcePlatform.badgeClass}`}>{sourcePlatform.platform}</span>}
-            </strong>
-            <span>{video ? `${video.name} · ${(video.size / 1024 / 1024).toFixed(1)} MB` : `Link · ${sourcePlatform?.host || sourceLink}`}</span>
-          </> : <>
-            <strong>Bắt đầu từ video cảm hứng</strong>
-            <span>Hỗ trợ YouTube, TikTok, Instagram, Facebook hoặc tải tệp MP4/MOV.</span>
-          </>}
-        </div>
-        <div className="chat-video-banner-actions">
-          <button type="button" className="chat-video-banner-cta" disabled={busy}
-            onClick={() => openVideoModal(video ? 'file' : 'link')}>
-            <Upload size={13} />{video || sourceLink ? 'Đổi video' : 'Tải lên'}
-          </button>
-          {(video || sourceLink) && <button type="button" className="icon-button" disabled={busy}
-            aria-label="Bỏ video cảm hứng" onClick={() => { setVideo(null); setSourceLink('') }}>
-            <X size={14} />
-          </button>}
-        </div>
-      </div>
-
       <div className="chat-log" ref={log} tabIndex={0} role="log" aria-live="polite" aria-relevant="additions" aria-label="Nội dung cuộc trò chuyện">
+        <div className="chat-video-banner">
+          <div className="chat-video-banner-icon" aria-hidden="true">
+            {sourceLink ? <Link2 size={16} /> : <FileVideo size={16} />}
+          </div>
+          <div className="chat-video-banner-copy">
+            {video || sourceLink ? <>
+              <strong>
+                Đã gắn video cảm hứng
+                {sourcePlatform && <span className={`platform-badge ${sourcePlatform.badgeClass}`}>{sourcePlatform.platform}</span>}
+              </strong>
+              <span>{video ? `${video.name} · ${(video.size / 1024 / 1024).toFixed(1)} MB` : `Link · ${sourcePlatform?.host || sourceLink}`}</span>
+            </> : <>
+              <strong>Bắt đầu từ video cảm hứng</strong>
+              <span>Hỗ trợ YouTube, TikTok, Instagram, Facebook hoặc tải tệp MP4/MOV.</span>
+            </>}
+          </div>
+          <div className="chat-video-banner-actions">
+            <button type="button" className="chat-video-banner-cta" disabled={busy}
+              onClick={() => openVideoModal(video ? 'file' : 'link')}>
+              <Upload size={13} />{video || sourceLink ? 'Đổi video' : 'Tải lên'}
+            </button>
+            {(video || sourceLink) && <button type="button" className="icon-button" disabled={busy}
+              aria-label="Bỏ video cảm hứng" onClick={() => { setVideo(null); setSourceLink('') }}>
+              <X size={14} />
+            </button>}
+          </div>
+        </div>
         {visibleMessages.map(message => <div className={`message ${message.role}`} key={message.id}>
           <div className="message-content">
             <p className={'message-text' + (message === notice && highlightPlan ? ' plan-ready' : '')}>{message.text}</p>
