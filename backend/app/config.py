@@ -47,6 +47,9 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
         "http://localhost:5174",
         "http://127.0.0.1:5174",
+        "https://vibe2vn.vercel.app",
+        "https://vibe2vn.ggff.net",
+        "https://www.vibe2vn.ggff.net",
     ]
     provider_timeout_seconds: float = Field(default=18, ge=1, le=60)
     provider_concurrency: int = Field(default=4, ge=1, le=5)

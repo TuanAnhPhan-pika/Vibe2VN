@@ -36,8 +36,19 @@ async def lifespan(app):
     yield
 
 
+_DEFAULT_PROD_ORIGINS = [
+    "https://vibe2vn.vercel.app",
+    "https://vibe2vn.ggff.net",
+    "https://www.vibe2vn.ggff.net",
+]
 app = FastAPI(title="VIBE2VN", version="0.1.0", lifespan=lifespan, description="Chat + operational trip planner. Stateless, no database.")
-app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-Admin-Token"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(dict.fromkeys([*settings.cors_origins, *_DEFAULT_PROD_ORIGINS])),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.exception_handler(PlannerError)
