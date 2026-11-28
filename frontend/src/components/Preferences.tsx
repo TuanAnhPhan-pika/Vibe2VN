@@ -19,7 +19,7 @@ export function Preferences({ value, onSave, disabled }: Props) {
   const set = <K extends keyof Draft>(key: K, val: Draft[K]) => setDraft(prev => ({ ...prev, [key]: val }))
   const routeText = (key: 'origin' | 'region', text: string) =>
     setDraft(prev => ({ ...prev, [key]: text, maxOneWayKm: null }))
-  const number = (key: 'days' | 'budgetVnd' | 'travelers', label: string, min: number, max: number) => <label>{label}<input type="number" min={min} max={max} required value={draft[key] ?? ''} onChange={e => set(key, e.target.value === '' ? null : Number(e.target.value))} /></label>
+  const number = (key: 'days' | 'budgetVnd' | 'travelers', label: string, min: number, max: number) => <label>{label}<input type="number" min={min} max={max} value={draft[key] ?? ''} onChange={e => set(key, e.target.value === '' ? null : Number(e.target.value))} /></label>
   const transportNumber = (key: Exclude<keyof Transport, 'method'>, label: string, min: number, max: number, step = 1) =>
     draft.transport && <label>{label}<input type="number" min={min} max={max} step={step}
       value={draft.transport[key] ?? ''} onChange={e => {
@@ -35,23 +35,28 @@ export function Preferences({ value, onSave, disabled }: Props) {
       return
     }
     const resolvedMaxKm = draft.maxOneWayKm ?? Math.min(maxRoadKm, Math.max(1500, range.minimum ? Math.ceil(range.minimum + 50) : 1500))
-    onSave({ ...draft, maxOneWayKm: resolvedMaxKm })
+    onSave({
+      ...draft,
+      origin: draft.origin?.trim() || null,
+      region: draft.region?.trim() || null,
+      maxOneWayKm: resolvedMaxKm,
+    })
   }
   return <form onSubmit={e => { e.preventDefault(); submit() }}>
     <div className="form-grid">
-      <label>Điểm xuất phát<input required maxLength={200} value={draft.origin ?? ''} onChange={e => routeText('origin', e.target.value)} placeholder="TP.HCM" /></label>
-      <label>Điểm đến<input required maxLength={200} value={draft.region ?? ''} onChange={e => routeText('region', e.target.value)} placeholder="Đà Lạt" /></label>
-      <label>Ngày và giờ khởi hành<input required type="datetime-local" value={draft.startAt?.slice(0, 16) ?? ''} onChange={e => set('startAt', e.target.value ? `${e.target.value}:00+07:00` : null)} /></label>
+      <label>Điểm xuất phát<input maxLength={200} value={draft.origin ?? ''} onChange={e => routeText('origin', e.target.value)} placeholder="TP.HCM" /></label>
+      <label>Điểm đến<input maxLength={200} value={draft.region ?? ''} onChange={e => routeText('region', e.target.value)} placeholder="Đà Lạt" /></label>
+      <label>Ngày và giờ khởi hành<input type="datetime-local" value={draft.startAt?.slice(0, 16) ?? ''} onChange={e => set('startAt', e.target.value ? `${e.target.value}:00+07:00` : null)} /></label>
       <label>Kết thúc chuyến đi<select value={draft.tripEnd} onChange={e => set('tripEnd', e.target.value as TripEnd)}>
         <option value="destination">Ở lại điểm đến</option><option value="origin">Quay về điểm xuất phát mỗi ngày</option>
       </select></label>
-      <label>Phương tiện<select required value={draft.travelMode ?? ''} onChange={e => {
-        const mode = e.target.value as Mode
+      <label>Phương tiện<select value={draft.travelMode ?? ''} onChange={e => {
+        const mode = (e.target.value || null) as Mode | null
         setDraft(prev => ({ ...prev, travelMode: mode, maxOneWayKm: null, transport: null }))
-      }}><option value="" disabled>Chọn phương tiện</option><option value="DRIVE">Ô tô</option><option value="TWO_WHEELER">Xe máy</option><option value="WALK">Đi bộ</option></select></label>
-      {draft.travelMode && draft.travelMode !== 'WALK' && <label>Cách đi xe<select required value={draft.transport?.method ?? ''}
-        onChange={e => set('transport', { method: e.target.value as Transport['method'] })}>
-        <option value="" disabled>Chọn cách đi</option><option value="self">Xe tự túc</option><option value="booked">Đặt xe</option><option value="rental">Thuê xe tự lái</option>
+      }}><option value="">Chưa chọn</option><option value="DRIVE">Ô tô</option><option value="TWO_WHEELER">Xe máy</option><option value="WALK">Đi bộ</option></select></label>
+      {draft.travelMode && draft.travelMode !== 'WALK' && <label>Cách đi xe<select value={draft.transport?.method ?? ''}
+        onChange={e => set('transport', e.target.value ? { method: e.target.value as Transport['method'] } : null)}>
+        <option value="">Chưa chọn</option><option value="self">Xe tự túc</option><option value="booked">Đặt xe</option><option value="rental">Thuê xe tự lái</option>
       </select></label>}
       {pricedTransport && <fieldset className="wide transport-price">
         <legend>Chi phí đi xe · VND, cả nhóm</legend>

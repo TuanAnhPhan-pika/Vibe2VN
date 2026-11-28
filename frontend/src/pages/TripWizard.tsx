@@ -333,8 +333,24 @@ export default function TripWizard() {
     setDraft(value); setModal(null)
     const missing = nextDraftField(value)
     setField(missing)
-    setSuggestions(missing === 'transport' ? Object.values(transportName) : [])
-    add('assistant', 'Đã cập nhật điều kiện chuyến đi.')
+    const missingPrompt: Partial<Record<NonNullable<ChatField>, { text: string; chips: string[] }>> = {
+      origin: { text: 'Bạn muốn xuất phát từ đâu?', chips: ['TP.HCM', 'Hà Nội', 'Đà Nẵng'] },
+      region: { text: 'Bạn muốn đi du lịch ở đâu?', chips: ['Đà Lạt', 'Vũng Tàu', 'Phú Quốc', 'Huế'] },
+      startAt: { text: 'Bạn dự kiến khởi hành ngày nào?', chips: ['Ngày mai 07:00', 'Cuối tuần này 07:00'] },
+      travelMode: { text: 'Bạn dự định di chuyển bằng phương tiện gì?', chips: ['Ô tô', 'Xe máy', 'Đi bộ'] },
+      transport: { text: 'Bạn đi xe theo cách nào?', chips: Object.values(transportName) },
+      days: { text: 'Bạn dự định đi mấy ngày?', chips: ['1 ngày', '2 ngày', '3 ngày'] },
+      budgetVnd: { text: 'Ngân sách dự kiến cho cả nhóm khoảng bao nhiêu?', chips: ['2 triệu', '5 triệu', '10 triệu'] },
+      travelers: { text: 'Nhóm bạn đi mấy người?', chips: ['1 người', '2 người', '4 người'] },
+    }
+    const nextPrompt = missing ? missingPrompt[missing] : undefined
+    if (nextPrompt) {
+      setSuggestions(nextPrompt.chips)
+      add('assistant', `Đã lưu điều kiện chuyến đi. ${nextPrompt.text}`)
+    } else {
+      setSuggestions(missing === 'transport' ? Object.values(transportName) : [])
+      add('assistant', 'Đã cập nhật điều kiện chuyến đi.')
+    }
   }
   function confirmPlace(requestedName: string, place: PlaceChoice) {
     setDraft(previous => {
