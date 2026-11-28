@@ -184,14 +184,14 @@ async def goong_request(http, path: str, params: dict) -> dict:
     is_live = isinstance(http, ProviderHTTP)
     sem = getattr(http, "_goong_sem", None)
     if sem is None:
-        sem = asyncio.Semaphore(4)
+        sem = asyncio.Semaphore(2)
         try:
             setattr(http, "_goong_sem", sem)
         except AttributeError:
             pass
     ordered = ordered_keys("goong", keys) if is_live else keys
     last_error: PlannerError | None = None
-    retried_once = False
+    retries = 0
     async with sem:
         idx = 0
         while idx < len(ordered):
@@ -207,14 +207,14 @@ async def goong_request(http, path: str, params: dict) -> dict:
                 last_error = exc
                 status = exc.details[0].get("upstreamStatus") if exc.details else None
                 if is_live and status in (401, 403, 429):
-                    cooldown = 900.0 if status in (401, 403) else 45.0
+                    cooldown = 900.0 if status in (401, 403) else 180.0
                     mark_cooldown("goong", key, cooldown)
                 if status in (400, 401, 403, 429, 500, 502, 503) and idx + 1 < len(ordered):
                     idx += 1
                     continue
-                if is_live and not retried_once and status in (400, 429, 502, 503):
-                    retried_once = True
-                    await asyncio.sleep(0.4)
+                if is_live and retries < 2 and status in (400, 429, 502, 503):
+                    retries += 1
+                    await asyncio.sleep(0.5 * retries)
                     continue
                 raise
     raise last_error or PlannerError("PROVIDER_ERROR", "Goong không phản hồi.", 502)

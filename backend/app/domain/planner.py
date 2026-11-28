@@ -153,6 +153,7 @@ async def schedule(
     reported_max = reported_min = reported_count = missing_count = 0
     covered_activities = set()
     covered_groups = set()
+    provider_failed_locked: set[str] = set()
     has_matching_places = any(place.activityMatches and place.openWindows for place in candidates)
     has_variety = len({
         kind for place in candidates if place.activityMatches and place.openWindows and (kind := venue_kind(place))
@@ -509,6 +510,8 @@ async def schedule(
                         explanations.append(f"Xếp {place.name} trước {longer.name} vì ước tính ít đi vòng hơn khi tính cả chặng cuối.")
                     break
                 except PlannerError:
+                    if place.canonicalId in locked:
+                        provider_failed_locked.add(place.canonicalId)
                     warnings.append(f"Không xác minh được chặng đến {place.name} bằng {prefs.travelMode}.")
             if not chosen:
                 # If remaining restaurants/seafood were only skipped because of the 3-hour meal gap
@@ -594,6 +597,16 @@ async def schedule(
     missing = locked - scheduled
     if missing:
         by_id = {p.canonicalId: p for p in candidates}
+        if missing <= provider_failed_locked:
+            names = ", ".join(f"“{by_id[pid].name if pid in by_id else pid}”" for pid in sorted(missing))
+            raise PlannerError(
+                "PROVIDER_UNAVAILABLE",
+                f"Nguồn định tuyến đang bị giới hạn lượt gọi tạm thời nên chưa xác minh được chặng đến điểm bắt buộc {names}.",
+                503,
+                [{"placeId": pid, "name": by_id[pid].name if pid in by_id else pid, "reason": "ROUTE_PROVIDER_RATE_LIMITED"} for pid in sorted(missing)],
+                retryable=True,
+                action_hint="Đợi 5–10 giây rồi bấm Thử lại (không cần đổi địa điểm bắt buộc).",
+            )
         timing_names = {
             "morning": "buổi sáng (07–11h)",
             "lunch": "buổi trưa (11–14h)",
