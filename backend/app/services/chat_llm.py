@@ -109,6 +109,17 @@ CHAT_LLM_SCHEMA = {
                 "avoid": {"type": ["array", "null"], "items": {"type": "string"}},
             },
         },
+        "replanAction": {
+            "type": ["object", "null"],
+            "additionalProperties": False,
+            "properties": {
+                "action": {"type": "string", "enum": ["replace", "remove", "set_mode", "refresh", "update_preferences"]},
+                "placeId": {"type": ["string", "null"]},
+                "replacementQuery": {"type": ["string", "null"]},
+                "travelMode": {"type": ["string", "null"], "enum": ["DRIVE", "TWO_WHEELER", "WALK", None]},
+            },
+            "required": ["action"],
+        },
         "reply": {"type": "string"},
         "suggestions": {"type": "array", "items": {"type": "string"}},
     },
@@ -174,8 +185,21 @@ def _build_prompt(request: ChatRequest) -> str:
         "(vd {\"bến Ninh Kiều\": {\"mode\": \"evening\"}}). "
         "Còn các mô tả loại hình/trải nghiệm chung không có tên riêng (vd 'miệt vườn trái cây', 'cà phê muối', 'chùa cổ', 'ẩm thực Huế', 'bar chill') "
         "thì đưa vào wishes, KHÔNG đưa vào mustVisit.\n"
-        "3. KHÔNG bịa địa danh, giờ mở cửa hoặc giá tiền. Nếu vẫn còn trường thiếu, TUYỆT ĐỐI KHÔNG nói 'đã đủ thông tin' hay 'lên lịch ngay' — chỉ xác nhận ngắn thông tin vừa nhận và hỏi tiếp đúng trường còn thiếu.\n\n"
-        "Ví dụ:\n"
+        "3. KHÔNG bịa địa danh, giờ mở cửa hoặc giá tiền. Nếu vẫn còn trường thiếu, TUYỆT ĐỐI KHÔNG nói 'đã đủ thông tin' hay 'lên lịch ngay' — chỉ xác nhận ngắn thông tin vừa nhận và hỏi tiếp đúng trường còn thiếu.\n"
+        + (
+            "4. ĐANG CHỈNH LỊCH TRÌNH ĐÃ CÓ (hasPlan=true): Đọc danh sách điểm trong 'Lịch trình đang xem' và trả về `replanAction` phù hợp cho mọi cách diễn đạt tự nhiên:\n"
+            "   - Đổi/thay 1 điểm sang điểm khác (vd 'quán A sang B', 'A bỏ thế vào B', 'không thích điểm 1, cho đi B thay vào'): "
+            "replanAction={action:'replace', placeId:'<tên điểm cũ trong lịch>', replacementQuery:'<tên điểm mới>'}.\n"
+            "   - Bỏ/xóa 1 điểm (vd 'đừng đi A nữa', 'bỏ điểm 2'): "
+            "replanAction={action:'remove', placeId:'<tên điểm cũ trong lịch>'}.\n"
+            "   - Đổi phương tiện ('đổi sang xe máy'/'ô tô'): replanAction={action:'set_mode', travelMode:'TWO_WHEELER'|'DRIVE'|'WALK'}.\n"
+            "   - Chỉnh điều kiện chung (giờ kết thúc, ngân sách, mong muốn mới): cập nhật draftPatch và đặt replanAction={action:'update_preferences'}.\n"
+            "   - Làm mới lịch: replanAction={action:'refresh'}.\n"
+            "   Nếu chưa có lịch thì để replanAction=null.\n\n"
+            if request.hasPlan
+            else "\n"
+        )
+        + "Ví dụ:\n"
         "- Input: 'Cuối tuần 2 đứa đi Đà Lạt từ Sài Gòn 3 ngày tầm 5 củ thuê xe máy'\n"
         "  -> inScope=true, draftPatch={origin:'TP.HCM',region:'Đà Lạt',days:3,travelers:2,budgetVnd:5000000,travelMode:'TWO_WHEELER',transportMethod:'rental'}\n"
         "- Input: 'Viết cho tôi code Python sắp xếp mảng'\n"
@@ -241,7 +265,7 @@ async def _request_groq_chat(prompt: str, settings: Settings) -> dict | None:
                 "max_tokens": 380,
                 "response_format": {"type": "json_object"},
                 "messages": [
-                    {"role": "system", "content": "Trả về đúng 1 JSON object hợp lệ với các khóa: inScope, draftPatch, reply, suggestions."},
+                    {"role": "system", "content": "Trả về đúng 1 JSON object hợp lệ với các khóa: inScope, draftPatch, replanAction, reply, suggestions."},
                     {"role": "user", "content": prompt},
                 ],
             },
@@ -368,12 +392,42 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
     return ChatDraft.model_validate(data)
 
 
-async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: str = "local") -> dict:
-    # Layer 0: Surgical stop-edit commands on an existing plan (0 tokens, preserves all other stops)
-    if request.hasPlan:
-        if edit_cmd := parse_plan_edit_command(request.message, request.draft):
-            return edit_cmd
+def _build_llm_replan_action(raw_action: dict | None, draft: ChatDraft) -> dict | None:
+    if not isinstance(raw_action, dict):
+        return None
+    action = raw_action.get("action")
+    if action == "replace":
+        old_name = str(raw_action.get("placeId") or "").strip()
+        new_name = str(raw_action.get("replacementQuery") or "").strip()
+        if old_name and new_name:
+            return {"action": "replace", "placeId": old_name, "replacementQuery": new_name}
+        return None
+    if action == "remove":
+        old_name = str(raw_action.get("placeId") or "").strip()
+        if old_name:
+            return {"action": "remove", "placeId": old_name}
+        return None
+    if action == "set_mode":
+        mode = raw_action.get("travelMode")
+        if mode in ("DRIVE", "TWO_WHEELER", "WALK"):
+            return {"action": "set_mode", "travelMode": mode}
+        return None
+    if action == "refresh":
+        return {"action": "refresh"}
+    if action == "update_preferences":
+        try:
+            prefs = Preferences.model_validate({
+                **draft.model_dump(),
+                "tripEnd": draft.tripEnd or "destination",
+                "maxOneWayKm": draft.maxOneWayKm if draft.maxOneWayKm is not None else 1500,
+            })
+            return {"action": "update_preferences", "preferences": prefs.model_dump(mode="json")}
+        except Exception:
+            return None
+    return None
 
+
+async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: str = "local") -> dict:
     # Layer 1: Fast-path for standard quick-reply buttons & must-visit timing answers (0 tokens)
     if (request.field and request.field.startswith("mustVisitTiming:")) or _is_fast_path(request.message):
         return chat(request)
@@ -417,6 +471,29 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         _extract_inline_must_visits(request.message, draft)
     except Exception:
         return chat(request)
+
+    if request.hasPlan:
+        llm_replan = _build_llm_replan_action(llm_result.get("replanAction"), draft)
+        if llm_replan is None:
+            if fallback_cmd := parse_plan_edit_command(request.message, draft):
+                return fallback_cmd
+        if llm_replan is not None:
+            llm_reply = str(llm_result.get("reply") or "").strip()
+            default_reply = (
+                f"Mình sẽ thay “{llm_replan['placeId']}” bằng “{llm_replan['replacementQuery']}” và giữ nguyên các điểm còn lại."
+                if llm_replan["action"] == "replace"
+                else f"Mình sẽ bỏ “{llm_replan['placeId']}” khỏi lịch và giữ nguyên các điểm còn lại."
+                if llm_replan["action"] == "remove"
+                else "Mình đang cập nhật lại lịch trình theo yêu cầu của bạn."
+            )
+            return {
+                "reply": llm_reply or default_reply,
+                "draft": draft.model_dump(),
+                "nextField": None,
+                "suggestions": [],
+                "readyToPlan": False,
+                "replanAction": llm_replan,
+            }
 
     island_note = ""
     island_suggestion: list[str] = []

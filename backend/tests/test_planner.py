@@ -767,3 +767,38 @@ async def test_non_urgent_must_visit_does_not_jump_ahead_of_morning_stop():
     # Sunset must-visit (open all day) must NOT jump to stop #1 ahead of 07:30 breakfast!
     assert order[0] == breakfast.canonicalId
     assert sunset_spot.canonicalId in order
+
+
+async def test_chat_llm_parses_natural_phrasing_into_surgical_replan_action(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.config import Settings
+    from app.schemas import ChatDraft, ChatRequest
+    from app.services import chat_llm
+
+    mock_llm = AsyncMock(return_value={
+        "inScope": True,
+        "draftPatch": {},
+        "replanAction": {
+            "action": "replace",
+            "placeId": "Nhà Gỗ Cafe - Wood House Coffee Cần Thơ",
+            "replacementQuery": "Chợ nổi Cái Răng",
+        },
+        "reply": "Mình sẽ đổi Nhà Gỗ Cafe sang Chợ nổi Cái Răng và giữ nguyên các điểm còn lại.",
+        "suggestions": [],
+    })
+    monkeypatch.setattr(chat_llm, "_call_chat_llm", mock_llm)
+    res = await chat_llm.chat_with_llm(
+        ChatRequest(
+            message="Nhà Gỗ Cafe bỏ thế vào chợ nổi Cái Răng đi",
+            draft=ChatDraft(origin="TP.HCM", region="Cần Thơ", days=2, travelers=2, budgetVnd=3_000_000, travelMode="DRIVE"),
+            hasPlan=True,
+            planSummary="TP.HCM -> Cần Thơ, 2 ngày, điểm: Nhà Gỗ Cafe - Wood House Coffee Cần Thơ, NHÀ HÀNG SÔNG HẬU",
+        ),
+        Settings(demo_provider=False, chat_provider="gemini", gemini_api_key="test-key"),
+    )
+    assert mock_llm.await_count == 1
+    assert res["replanAction"] == {
+        "action": "replace",
+        "placeId": "Nhà Gỗ Cafe - Wood House Coffee Cần Thơ",
+        "replacementQuery": "Chợ nổi Cái Răng",
+    }
