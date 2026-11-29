@@ -266,6 +266,8 @@ class GoongPlacesProvider:
             self.cached_places[canonical_id] = cached
             return cached
         identifier = canonical_id.removeprefix("goong:")
+        if identifier.startswith("gmap_"):
+            return None
         payload = await self._fetch_detail(identifier)
         result = payload.get("result") or {}
         place = _normalize_detail(result, prefs, requested_id=identifier)
@@ -280,6 +282,8 @@ class GoongPlacesProvider:
             self.locations[place_id] = cached_loc
             return cached_loc
         identifier = place_id.removeprefix("goong:")
+        if identifier.startswith("gmap_"):
+            return None
         payload = await self._fetch_detail(identifier)
         loc = ((payload.get("result") or {}).get("geometry") or {}).get("location") or {}
         if loc.get("lat") is not None and loc.get("lng") is not None:

@@ -353,15 +353,16 @@ export default function TripWizard() {
     }
   }
   function confirmPlace(requestedName: string, place: PlaceChoice) {
+    const resolvedKey = place.id.includes(':gmap_') ? place.name : place.id
     setDraft(previous => {
       const wishes = previous.wishes.split(/([;\n])/).map(clause => {
         const match = clause.match(/^(\s*(?:nhất định ghé|bắt buộc ghé)\s+)(.+)$/i)
-        return match?.[2].trim() === requestedName ? match[1] + place.id : clause
+        return match?.[2].trim() === requestedName ? match[1] + resolvedKey : clause
       }).join('')
-      const mustVisit = previous.mustVisit.map(name => name === requestedName ? place.id : name)
+      const mustVisit = previous.mustVisit.map(name => name === requestedName ? resolvedKey : name)
       const nextTimings = { ...(previous.mustVisitTimings ?? {}) }
       if (requestedName in nextTimings) {
-        nextTimings[place.id] = nextTimings[requestedName]
+        nextTimings[resolvedKey] = nextTimings[requestedName]
         delete nextTimings[requestedName]
       }
       return { ...previous, wishes, mustVisit: [...new Set(mustVisit)], mustVisitTimings: nextTimings }
