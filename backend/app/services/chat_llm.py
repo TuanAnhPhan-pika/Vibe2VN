@@ -468,7 +468,6 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
 
     try:
         draft = _merge_patch(request.draft, llm_result.get("draftPatch") or {}, message=request.message)
-        _extract_inline_must_visits(request.message, draft)
     except Exception:
         return chat(request)
 
