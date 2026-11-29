@@ -692,6 +692,36 @@ class SerpApiPlaces:
                     by_id.setdefault(place.canonicalId, place)
         return list(by_id.values())
 
+    async def search_named(self, query: str, prefs: Preferences, center: Location | None = None, *, limit: int = 5) -> list[Place]:
+        settings = self.http.settings
+        if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not self._has_key(settings):
+            return []
+        term = query.strip()
+        if not term:
+            return []
+        q_text = term if plain(prefs.region) in plain(term) else f"{term} {prefs.region}"
+        cache_key = self._discover_cache_key(prefs.region, f"named:{term}")
+        payload = _DISCOVER_CACHE.get(cache_key)
+        if payload is None:
+            params: dict = {"engine": "google_maps", "type": "search", "q": q_text}
+            if center is not None:
+                params["ll"] = f"@{center.lat},{center.lng},13z"
+            payload = await self.request(**params)
+            if isinstance(payload, dict) and payload.get("local_results"):
+                _DISCOVER_CACHE[cache_key] = payload
+        raw_rows = [r for r in ((payload or {}).get("local_results") or []) if isinstance(r, dict)]
+        found: list[Place] = []
+        for row in raw_rows:
+            if place := _serpapi_row_to_place(
+                row, prefs, require_opening_hours=settings.require_opening_hours, prefix=settings.map_provider,
+                attribution=self.attribution, places_source=self.places_source, price_source=self.price_source,
+            ):
+                self.matched_places[place.canonicalId] = row
+                found.append(place)
+                if len(found) >= limit:
+                    break
+        return found
+
     async def search(self, places: list[Place], region: str, *, locked=frozenset(), prefs: Preferences | None = None):
         settings = self.http.settings
         goong_enrich = settings.map_provider == "goong" and settings.goong_use_serp_enrich

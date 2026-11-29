@@ -137,7 +137,15 @@ class PlaceDataPool:
     async def search(self, query, prefs, location):
         if self.settings.demo_provider:
             return await self.demo.search(prefs)
-        return await self.places.search(f"{query} {prefs.region}", prefs, location)
+        serp_rows = await self.serpapi.search_named(query, prefs, location) if hasattr(self.serpapi, "search_named") else []
+        for p in serp_rows:
+            if hasattr(self.places, "register_external"):
+                self.places.register_external(p)
+        goong_rows = await self.places.search(f"{query} {prefs.region}", prefs, location)
+        merged: dict[str, Place] = {}
+        for p in [*serp_rows, *goong_rows]:
+            merged.setdefault(p.canonicalId, p)
+        return list(merged.values())
 
     async def operational_place(self, place_id, prefs):
         if self.settings.demo_provider:
@@ -253,7 +261,27 @@ class PlaceDataPool:
                 if place:
                     by_id[place.canonicalId] = place
             elif not any(_exact_place_name_match(p.name, name, region=prefs.region) for p in by_id.values()):
-                choices = await self.places.resolve(name + " " + prefs.region, prefs)
+                serp_choices = await self.serpapi.search_named(name, prefs, search_center) if hasattr(self.serpapi, "search_named") else []
+                for p in serp_choices:
+                    if hasattr(self.places, "register_external"):
+                        self.places.register_external(p)
+                if self.settings.demo_provider or self.settings.map_provider not in ("goong", "geoapify"):
+                    goong_choices = await self.places.resolve(name + " " + prefs.region, prefs)
+                else:
+                    goong_choices = await self.places.search(name + " " + prefs.region, prefs, search_center)
+                    if not goong_choices and not serp_choices:
+                        goong_choices = await self.places.resolve(name + " " + prefs.region, prefs)
+                combined_map: dict[str, Place] = {}
+                for p in [*serp_choices, *goong_choices]:
+                    combined_map.setdefault(p.canonicalId, p)
+                choices = list(combined_map.values())
+                if search_center is not None and choices:
+                    near = [
+                        p for p in choices
+                        if abs(p.location.lat - search_center.lat) <= 1.2 and abs(p.location.lng - search_center.lng) <= 1.2
+                    ]
+                    if near:
+                        choices = near
                 exact = [p for p in choices if _exact_place_name_match(p.name, name, region=prefs.region)]
                 if len(exact) != 1:
                     req_acc = _norm_accent(name)
