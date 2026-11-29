@@ -18,6 +18,7 @@ PROVIDER_NAMES = {
     "google.serper.dev": "Serper",
     "api.search.brave.com": "Brave Search",
     "api.viator.com": "Viator",
+    "www.baolau.com": "Baolau",
 }
 
 

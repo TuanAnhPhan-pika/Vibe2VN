@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import {
   BedDouble,
   Bike,
@@ -25,7 +26,6 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
-import { IntercityBooking } from '../components/IntercityBooking'
 import { Modal } from '../components/Modal'
 import { PlaceGallery } from '../components/PlaceGallery'
 import { TripMap } from '../components/TripMap'
@@ -331,6 +331,7 @@ export function Results({
   historical = false,
   onEditPreferences,
   onReplan,
+  ticketPanel,
 }: {
   plan: Plan
   onAction: (action: ReplanAction) => void
@@ -338,6 +339,7 @@ export function Results({
   historical?: boolean
   onEditPreferences?: () => void
   onReplan?: () => void
+  ticketPanel?: ReactNode
 }) {
   const [view, setView] = useState<'itinerary' | 'evidence'>('itinerary')
   const [dayFilter, setDayFilter] = useState<number | null>(null)
@@ -456,7 +458,6 @@ export function Results({
 
   return <section className="result layla-result" aria-label={`Lịch trình phiên bản ${plan.itineraryVersion}`}>
     <header className="layla-route-bar">
-      {intercity && <IntercityBooking {...plan.preferences} />}
       {intercity ? <div className="layla-route-destination intercity-itinerary">
         <strong>Tham quan tại {regionLabel}</strong>
         <span>{date(plan.preferences.startAt)} · {plan.preferences.days} ngày · {plan.preferences.travelers} người · {modeName[plan.preferences.travelMode]}</span>
@@ -557,6 +558,7 @@ export function Results({
         {!allStops.length && <p className="result-notice">Chưa xếp được lượt ghé. Xem trạng thái từng trải nghiệm trong Video &amp; Nguồn.</p>}
 
         <div className="layla-timeline">
+          {ticketPanel}
           {visibleDays.map(day => {
             const dayIndex = plan.days.findIndex(d => d.day === day.day)
             const dayOffset = visibleDays.slice(0, visibleDays.findIndex(d => d.day === day.day)).reduce((sum, d) => sum + d.stops.length, 0)

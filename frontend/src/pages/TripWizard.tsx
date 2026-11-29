@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { CircleHelp, FileVideo, Link2, MapPin, Paperclip, Plus, Send, Settings2, Upload, X, Compass, CalendarDays, Car, Wallet, Users, LoaderCircle, RefreshCw, Download, History } from 'lucide-react'
+import { CircleHelp, FileVideo, Link2, MapPin, Paperclip, Plus, Send, Settings2, Ticket, Upload, X, Compass, CalendarDays, Car, Wallet, Users, LoaderCircle, RefreshCw, Download, History } from 'lucide-react'
 import type { Draft, Message, Plan, Preferences as PreferenceValues, Providers, ChatField, ReplanAction } from '../types'
 import { api, ApiError } from '../api/client'
 import { emptyDraft, sampleDraft, ready, nextDraftField, intercityModeName, plansAtDestination, usesIntercityTransport, modeName, transportName, date, money, km, maxRoadKm } from '../state'
 import { Preferences } from '../components/Preferences'
-import { IntercityBooking } from '../components/IntercityBooking'
+import { IntercityBooking, type TicketLookup } from '../components/IntercityBooking'
 import { Modal } from '../components/Modal'
 import { StartupSplash } from '../components/StartupSplash'
 import { Results } from './Results'
@@ -172,7 +172,8 @@ export default function TripWizard() {
   const [busyText, setBusyText] = useState('')
   const [error, setError] = useState<ApiError | null>(null)
   const [versions, setVersions] = useState<Plan[]>([])
-  const [modal, setModal] = useState<'preferences' | 'sources' | 'help' | 'new' | 'video-link' | null>(null)
+  const [ticketLookup, setTicketLookup] = useState<TicketLookup | null>(null)
+  const [modal, setModal] = useState<'preferences' | 'sources' | 'help' | 'new' | 'video-link' | 'tickets' | null>(null)
   const [viewVersion, setViewVersion] = useState<Plan | null>(null)
   const [mobileView, setMobileView] = useState<'chat' | 'plan'>('chat')
   const [booted, setBooted] = useState(false)
@@ -517,7 +518,10 @@ export default function TripWizard() {
                 <button type="button" disabled={busy} onClick={e => chooseIntercityMode('Chưa chọn', e.currentTarget)}>Bỏ lựa chọn</button>}
             </div>
           </details>
-          <IntercityBooking {...draft} />
+          {usesIntercityTransport(draft.intercityMode) &&
+            <button type="button" className="layla-book-btn intercity-open-tickets" disabled={busy} onClick={() => setModal('tickets')}>
+              <Ticket size={15} />Xem gợi ý vé
+            </button>}
         </>}
         {busy && <div className="busy" role="status"><LoaderCircle size={17} className="spinner" /><span>{busyText}</span></div>}
         {error && <div className="error-box" role="alert">
@@ -608,6 +612,7 @@ export default function TripWizard() {
         onAction={replan}
         onEditPreferences={() => setModal('preferences')}
         onReplan={completeDraft ? triggerReplan : undefined}
+        ticketPanel={<IntercityBooking {...activePlan.preferences} lookup={ticketLookup} onLookup={setTicketLookup} />}
       /> : <div className="layla-discovery">
         <div className="layla-discovery-head">
           <div className="layla-discovery-toprow">
@@ -724,8 +729,11 @@ export default function TripWizard() {
       </div>}
     </Modal>}
     {modal === 'preferences'  && <Modal title="Điều kiện chuyến đi" onClose={() => setModal(null)}><Preferences value={draft} disabled={busy} onSave={savePreferences} /></Modal>}
+    {modal === 'tickets' && <Modal title="Gợi ý vé" onClose={() => setModal(null)}>
+      <IntercityBooking {...draft} lookup={ticketLookup} onLookup={setTicketLookup} />
+    </Modal>}
     {modal === 'sources' && <Modal title="Nguồn dữ liệu" onClose={() => setModal(null)}><p>{status?.demo ? 'Đang ở chế độ MOCK. Video không được phân tích thật, các địa điểm, giá, giờ và tuyến là dữ liệu giả lập để thử nghiệm.' : 'Các khóa API được cấu hình ở backend. Trạng thái “đã cấu hình” chưa xác nhận billing, quota hay vùng phủ.'}</p>{statusError && <p role="alert">Chưa kết nối được backend.</p>}<ul className="providers">{status?.providers.map(p => <li key={p.provider}><strong>{p.provider}</strong><span>{p.status}</span><p>{p.message}</p></li>)}</ul><button className="text-button" onClick={() => void loadStatus()}><RefreshCw size={16} />Kiểm tra lại</button></Modal>}
     {modal === 'help' && <Modal title="Cùng lên kế hoạch" onClose={() => setModal(null)}><ol className="help-list"><li>Dán link YouTube công khai hoặc gửi video MP4, MOV hay WebM qua tệp hoặc link HTTPS trực tiếp. Tệp tối đa 50 MB và 3 giờ.</li><li>Trả lời lần lượt về nơi xuất phát, vùng đến, ngày giờ, phương tiện, phạm vi, ngân sách và số người. Có thể sửa tất cả trong Điều kiện chuyến đi.</li><li>Bấm Tạo lịch ở góc trên bên phải. Xem lịch theo giờ, bản đồ và nguồn dữ liệu.</li><li>Nhắn “đổi sang xe máy”, “đổi sang ô tô”, “tính lại lịch”, hoặc khóa/bỏ điểm ở lịch hiện tại.</li></ol><p>Chat đang dùng hướng dẫn theo từng trường và một số câu lệnh xác định. Mong muốn phức tạp, điểm bắt buộc và điểm tránh nên điền rõ ở phần điều kiện.</p><p>Trong chế độ mẫu, chỉ hỗ trợ TP.HCM → Vũng Tàu. Không có database; tải JSON nếu muốn giữ lịch trước khi đóng trang.</p></Modal>}
-    {modal === 'new' && <Modal title="Bắt đầu cuộc trò chuyện mới?" onClose={() => setModal(null)}><p>Nội dung hiện tại chỉ nằm trong phiên này. Tải lịch trình trước nếu bạn muốn giữ lại.</p><div className="dialog-actions">{lastPlan && <button onClick={downloadPlan}>Tải lịch hiện tại</button>}<button className="primary" onClick={() => { setDraft(emptyDraft()); setMessages(initialMessages()); setVersions([]); setViewVersion(null); setField('origin'); setSuggestions(['TP.HCM', 'Hà Nội', 'Đà Nẵng']); setVideo(null); setSourceLink(''); setPlannedVideo(null); setPlannedLink(''); setInput(''); setError(null); setModal(null); retryAction.current = null }}>Bắt đầu mới</button></div></Modal>}
+    {modal === 'new' && <Modal title="Bắt đầu cuộc trò chuyện mới?" onClose={() => setModal(null)}><p>Nội dung hiện tại chỉ nằm trong phiên này. Tải lịch trình trước nếu bạn muốn giữ lại.</p><div className="dialog-actions">{lastPlan && <button onClick={downloadPlan}>Tải lịch hiện tại</button>}<button className="primary" onClick={() => { setDraft(emptyDraft()); setMessages(initialMessages()); setVersions([]); setTicketLookup(null); setViewVersion(null); setField('origin'); setSuggestions(['TP.HCM', 'Hà Nội', 'Đà Nẵng']); setVideo(null); setSourceLink(''); setPlannedVideo(null); setPlannedLink(''); setInput(''); setError(null); setModal(null); retryAction.current = null }}>Bắt đầu mới</button></div></Modal>}
   </div>
 }

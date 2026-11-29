@@ -16,6 +16,7 @@ Base URL local `http://127.0.0.1:8000`. Xem Swagger tại `/docs` và schema má
 | GET | `/api/places/{canonicalId}/operational?visitAt=ISO` | chi tiết vận hành cho ngày cần đến; không tự thêm điểm vào lịch |
 | POST | `/api/routes/matrix` | `{origins[],destinations[],mode,departureAt}` → elements mapped by IDs, route status và mode |
 | POST | `/api/trips/distance` | `{origin,region,travelMode}` → quãng đường và thời gian một chiều theo tuyến trực tiếp |
+| POST | `/api/trips/tickets` | `{origin,destination,mode,departureDate,passengers}` → tối đa 3 chuyến, giá tham khảo và link đặt đúng chuyến khi có |
 | POST | `/api/trips/preview`, `/api/itinerary/optimize` | `{placeIds[],preferences,dna?}` → Plan hoặc conflict; backend lấy lại giờ, giá và tuyến cho các ID đã chọn |
 | GET | `/api/photos?ref=places/.../photos/...` | `{url}` từ Photo API; FE hiển thị attribution lấy từ Place |
 
@@ -50,6 +51,8 @@ Ví dụ preferences:
 `travelMode` nhận `DRIVE`, `TWO_WHEELER` hoặc `WALK`. Ngày giờ dùng ISO 8601 có offset. Với `self_drive`, `startAt` là giờ khởi hành và `maxOneWayKm` là giới hạn đường bộ từ nơi xuất phát. Với `unspecified`, máy bay, tàu, xe khách hoặc phà, `startAt` là giờ bắt đầu tham quan. `travelMode` áp dụng cho các chặng tại điểm đến, `Plan.originPoint` là điểm bắt đầu lịch tham quan tại đó, và tổng khoảng cách, thời gian, chi phí chỉ tính lịch tham quan.
 
 Giao diện tạo liên kết tra vé công khai từ cặp địa danh và phương tiện đã chọn, đồng thời hiển thị trang của hãng hoặc nền tảng phù hợp để người dùng tra bằng tay. Độ phủ tuyến, giá, giờ và tình trạng chỗ do trang đặt vé cung cấp.
+
+Tra vé chạy theo yêu cầu khi người dùng chọn ngày khởi hành, riêng với ngày giờ bắt đầu tham quan. API nhận địa danh dạng slug, ví dụ `hanoi` và `da-nang`, cùng một trong các mode `flight`, `train`, `bus`, `ferry`. Chế độ MOCK dùng tuyến mẫu có nhãn và không trả link mua chuyến giả lập. Ở chế độ live, Baolau cung cấp lịch và giá đã thu thập trước đó. Người dùng xác nhận lại giá và chỗ trên trang đặt vé Baolau.
 
 `dayEndHour` tính theo giờ Việt Nam và gồm chặng quay về. `budgetHard` loại điểm thiếu giá hoặc vượt phần ngân sách được xác minh. `mustVisit` tối đa 8 điểm, `avoid` tối đa 20.
 

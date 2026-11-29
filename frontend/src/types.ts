@@ -1,5 +1,15 @@
 export type Mode = 'DRIVE' | 'TWO_WHEELER' | 'WALK'
 export type IntercityMode = 'self_drive' | 'flight' | 'train' | 'bus' | 'ferry'
+export type TicketMode = Exclude<IntercityMode, 'self_drive'>
+export type TicketSearchRequest = {
+  origin: string; destination: string; mode: TicketMode; departureDate: string; passengers: number;
+}
+export type TicketOffer = {
+  id: string; operator: string; service: string | null; departureStation: string; arrivalStation: string;
+  departureAt: string; arrivalAt: string; durationMinutes: number; legs: number;
+  priceFromVnd: number | null; bookingUrl: string | null;
+}
+export type TicketSearchResult = { source: 'baolau' | 'fixture'; offers: TicketOffer[] }
 export type TripEnd = 'origin' | 'destination'
 export type VibeMode = 'strict' | 'balanced' | 'flexible'
 export type PaceMode = 'relaxed' | 'balanced' | 'packed'

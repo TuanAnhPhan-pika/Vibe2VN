@@ -1,0 +1,9 @@
+[
+  {"mode":"flight","origin":"hanoi","destination":"da-nang","from":"Sân bay Nội Bài (HAN)","to":"Sân bay Đà Nẵng (DAD)","minutes":85,"priceVnd":1350000},
+  {"mode":"flight","origin":"ho-chi-minh","destination":"phu-quoc","from":"Sân bay Tân Sơn Nhất (SGN)","to":"Sân bay Phú Quốc (PQC)","minutes":65,"priceVnd":1190000},
+  {"mode":"train","origin":"hanoi","destination":"da-nang","from":"Ga Hà Nội","to":"Ga Đà Nẵng","minutes":970,"priceVnd":680000},
+  {"mode":"bus","origin":"ho-chi-minh","destination":"vung-tau","from":"Bến xe tại TP.HCM","to":"Bến xe Vũng Tàu","minutes":145,"priceVnd":145000},
+  {"mode":"bus","origin":"ho-chi-minh","destination":"da-lat","from":"Bến xe tại TP.HCM","to":"Bến xe Đà Lạt","minutes":405,"priceVnd":280000},
+  {"mode":"ferry","origin":"ha-tien","destination":"phu-quoc","from":"Bến Hà Tiên","to":"Bến Phú Quốc","minutes":100,"priceVnd":260000},
+  {"mode":"ferry","origin":"hai-phong","destination":"cat-ba","from":"Bến tại Hải Phòng","to":"Bến Cát Bà","minutes":60,"priceVnd":180000}
+]

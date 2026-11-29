@@ -1,8 +1,8 @@
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from app.errors import PlannerError
-from app.schemas import ExperienceDNA, Location, OpenWindow, Place, Price, RouteLeg, Source, VideoActivity
+from app.schemas import ExperienceDNA, Location, OpenWindow, Place, Price, RouteLeg, Source, TicketOffer, TicketSearchRequest, VideoActivity
 from app.timezones import VN
 
 # Synthetic test data, never reported as measured road distances or live Google data.
@@ -10,6 +10,25 @@ DISTANCE_KM = [112, 115, 116, 118, 121, 114]
 MODES = {"DRIVE": [112, 116, 118, 121, 125, 114], "TWO_WHEELER": [155, 161, 164, 170, 175, 158], "WALK": [1500, 1550, 1600, 1620, 1670, 1550]}
 PAIR_KM = [[0,3,4,6,8,2],[3,0,2,4,6,1],[4,2,0,3,5,2],[6,4,3,0,2,3],[8,6,5,2,0,5],[2,1,2,3,5,0]]
 PAIR_MIN = {"DRIVE": 3, "TWO_WHEELER": 4, "WALK": 15}
+
+
+def demo_tickets(request: TicketSearchRequest) -> list[TicketOffer]:
+    rows = json.loads((Path(__file__).parents[1] / "fixtures/tickets.json").read_text(encoding="utf-8"))
+    route = next((row for row in rows if (row["origin"], row["destination"], row["mode"]) ==
+                  (request.origin, request.destination, request.mode)), None)
+    if route is None:
+        return []
+    offers = []
+    for index, hour in enumerate((7, 10)):
+        departure = datetime.combine(request.departureDate, time(hour, 15), VN)
+        duration = route["minutes"] + index * 10
+        offers.append(TicketOffer(
+            id=f"mock-{index + 1}", operator=f"Chuyến minh họa {index + 1}",
+            departureStation=route["from"], arrivalStation=route["to"],
+            departureAt=departure, arrivalAt=departure + timedelta(minutes=duration),
+            durationMinutes=duration, legs=1, priceFromVnd=route["priceVnd"] + index * 20000,
+        ))
+    return offers
 
 
 class DemoProvider:

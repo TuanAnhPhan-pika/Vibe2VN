@@ -2,7 +2,6 @@ import { useState } from 'react'
 import type { Draft, Mode, PaceMode, SessionName, Transport, TripEnd, VibeMode } from '../types'
 import { formatEndHour, intercityModeName, km, maxRoadKm, plansAtDestination, usesIntercityTransport, weightKeys, weightLabels } from '../state'
 import { useTripDistance } from '../useTripDistance'
-import { IntercityBooking } from './IntercityBooking'
 
 const SESSION_LABELS: Record<SessionName, string> = { morning: 'Sáng', afternoon: 'Chiều', evening: 'Tối' }
 const DIETARY_OPTIONS = [
@@ -63,7 +62,6 @@ export function Preferences({ value, onSave, disabled }: Props) {
           {Object.entries(intercityModeName).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
         </select>
       </label>
-      {bookedIntercity && <div className="wide"><IntercityBooking {...draft} /></div>}
       <label className={localPlan ? 'wide' : undefined}>{localPlan ? 'Ngày và giờ bắt đầu tham quan' : 'Ngày và giờ khởi hành'}
         <input type="datetime-local" value={draft.startAt?.slice(0, 16) ?? ''} onChange={e => set('startAt', e.target.value ? `${e.target.value}:00+07:00` : null)} />
         {bookedIntercity && <span className="muted">Chọn thời điểm sau khi đã tới nơi và sẵn sàng đi tham quan.</span>}

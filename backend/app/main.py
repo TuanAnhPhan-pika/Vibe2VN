@@ -14,11 +14,14 @@ from app.config import Settings, get_settings
 from app.domain.geo_filter import require_maps, validate_place_id
 from app.domain.replan import replan
 from app.errors import PlannerError
+from app.providers.baolau import BaolauProvider
+from app.providers.demo import demo_tickets
 from app.providers.foody import FoodyProvider
+from app.providers.http import ProviderHTTP
 from app.schemas import (
     ChatRequest, EnrichRequest, ExperienceDNA, MatrixRequest, MatrixResult, Photo, PhotoResult, Place,
     PlaceEnrichmentResult, PlaceSearchResult, Plan, Preferences, PreviewRequest, ReplanRequest,
-    SearchRequest, TripDistance, TripDistanceRequest, VideoAnalysis,
+    SearchRequest, TicketSearchRequest, TicketSearchResult, TripDistance, TripDistanceRequest, VideoAnalysis,
 )
 from app.services.chat import chat
 from app.services.chat_llm import chat_with_llm
@@ -29,6 +32,7 @@ from app.timezones import VN
 
 settings = get_settings()
 pipeline_slots = asyncio.Semaphore(3)
+ticket_slots = asyncio.Semaphore(2)
 
 
 @asynccontextmanager
@@ -170,6 +174,21 @@ async def trip_distance(request: TripDistanceRequest):
             return (await pipeline.geo.resolve_trip(prefs)).distance
         finally:
             await pipeline.close()
+
+
+@app.post("/api/trips/tickets", response_model=TicketSearchResult, tags=["Trips"])
+async def search_tickets(request: TicketSearchRequest):
+    if request.origin == request.destination or request.departureDate < datetime.now(VN).date():
+        raise PlannerError("INVALID_TICKET_SEARCH", "Chọn hai địa điểm khác nhau và ngày khởi hành từ hôm nay.", 422)
+    if settings.demo_provider:
+        return TicketSearchResult(source="fixture", offers=demo_tickets(request))
+    async with ticket_slots:
+        http = ProviderHTTP(settings)
+        try:
+            offers = await BaolauProvider(http).search(request)
+            return TicketSearchResult(source="baolau", offers=offers)
+        finally:
+            await http.close()
 
 
 @app.post("/api/video/analyze", response_model=VideoAnalysis, tags=["Video"], summary="A · Phân tích tệp hoặc URL video")

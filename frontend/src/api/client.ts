@@ -1,4 +1,4 @@
-import type { ChatField, ChatReply, Draft, Mode, Place, Plan, Preferences, Providers, ReplanAction, TripDistance } from '../types'
+import type { ChatField, ChatReply, Draft, Mode, Place, Plan, Preferences, Providers, ReplanAction, TicketSearchRequest, TicketSearchResult, TripDistance } from '../types'
 
 export class ApiError extends Error {
   code: string
@@ -109,6 +109,9 @@ export const api = {
   distance: (origin: string, region: string, travelMode: Mode, signal: AbortSignal) => request<TripDistance>('/trips/distance', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ origin, region, travelMode }), signal,
+  }),
+  tickets: (search: TicketSearchRequest, signal: AbortSignal) => request<TicketSearchResult>('/trips/tickets', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(search), signal,
   }),
   chat: (
     message: string,

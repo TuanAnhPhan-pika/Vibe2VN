@@ -1,8 +1,9 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Mode = Literal["DRIVE", "TWO_WHEELER", "WALK"]
+TicketMode = Literal["flight", "train", "bus", "ferry"]
 IntercityMode = Literal["unspecified", "self_drive", "flight", "train", "bus", "ferry"]
 DataStatus = Literal["live", "partial", "fixture"]
 TripEnd = Literal["origin", "destination"]
@@ -49,6 +50,33 @@ class TripDistance(Schema):
     distanceMeters: int = Field(ge=0)
     durationSeconds: float = Field(ge=0)
     source: str
+
+
+class TicketSearchRequest(Schema):
+    origin: str = Field(min_length=2, max_length=80, pattern=r"^[a-z]+(?:-[a-z]+)*$")
+    destination: str = Field(min_length=2, max_length=80, pattern=r"^[a-z]+(?:-[a-z]+)*$")
+    mode: TicketMode
+    departureDate: date
+    passengers: int = Field(default=1, ge=1, le=20)
+
+
+class TicketOffer(Schema):
+    id: str
+    operator: str
+    service: str | None = None
+    departureStation: str
+    arrivalStation: str
+    departureAt: datetime
+    arrivalAt: datetime
+    durationMinutes: int = Field(gt=0)
+    legs: int = Field(ge=1)
+    priceFromVnd: int | None = Field(default=None, gt=0)
+    bookingUrl: str | None = None
+
+
+class TicketSearchResult(Schema):
+    source: Literal["baolau", "fixture"]
+    offers: list[TicketOffer]
 
 
 PaceMode = Literal["relaxed", "balanced", "packed"]

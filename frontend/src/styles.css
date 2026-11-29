@@ -58,41 +58,6 @@
 .road-limit .suggestions { margin: 8px 0 0; }
 .road-limit button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .composer-distance { margin-bottom: 6px; font-size: 13px; color: var(--muted); }
-.intercity-booking {
-  min-width: 0;
-  padding: 12px 14px;
-  margin-bottom: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  overflow-wrap: anywhere;
-}
-.intercity-booking-heading {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-.intercity-booking-heading > svg { color: var(--accent); margin-top: 2px; }
-.intercity-booking-heading p,
-.intercity-booking-note { color: var(--muted); font-size: 14px; }
-.intercity-booking-note { margin-top: 8px; }
-.intercity-booking-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  list-style: none;
-  margin: 4px 0 0;
-  padding: 0;
-}
-.intercity-booking-links a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  font-size: 14px;
-  font-weight: 500;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
 .intercity-itinerary { padding: 4px 0 10px; }
 .intercity-options {
   margin-bottom: 12px;
@@ -110,6 +75,7 @@
 .intercity-options .suggestions.intercity-choices { flex-wrap: wrap; overflow: visible; margin: 0 0 12px; }
 .layla-chat-pane .suggestions.intercity-choices button { min-height: 44px; font-size: 14px; }
 .layla-chat-pane .intercity-choices button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.intercity-open-tickets { margin-bottom: 12px; }
 
 .trip-map { min-width: 0; }
 .trip-map-canvas {
@@ -3192,6 +3158,48 @@ h1, h2, h3, h4, .brand {
   gap: 4px;
   font-size: 12px;
   color: #0F766E;
+}
+
+.ticket-panel { margin: 0 0 16px; min-width: 0; overflow-wrap: anywhere; }
+.modal-body .ticket-panel { margin: 0; }
+.ticket-panel .layla-stay-head h3 { font-weight: 600; }
+.ticket-panel .layla-stay-head > div > span { font-size: 14px; }
+.ticket-search {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+.ticket-search label { min-width: 0; flex: 1 1 145px; }
+.ticket-search .layla-book-btn,
+.ticket-card-actions .layla-book-btn,
+.ticket-provider-links .layla-book-btn { min-height: 44px; }
+.ticket-note { margin: 8px 0; font-size: 14px; color: var(--muted); }
+.ticket-card.layla-stay-card { grid-template-columns: 52px minmax(0, 1fr); gap: 6px 12px; }
+.ticket-card-symbol {
+  grid-row: 1 / span 2;
+  display: grid;
+  place-items: center;
+  height: 52px;
+  border-radius: 10px;
+  background: #EEF4F2;
+  color: #0D5E58;
+}
+.ticket-stations, .ticket-times { font-size: 14px; color: var(--muted); }
+.ticket-times svg { vertical-align: -2px; margin-right: 5px; }
+.ticket-card .ticket-card-actions,
+.ticket-provider-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ticket-card .ticket-card-actions { grid-column: 2; }
+.ticket-card-actions strong { font-size: 15px; font-weight: 600; }
+.ticket-provider-links { margin: 12px 0 0; padding: 0; list-style: none; }
+
+@media (max-width: 480px) {
+  .ticket-panel { padding: 12px; }
+  .ticket-card.layla-stay-card { grid-template-columns: 36px minmax(0, 1fr); padding: 10px; }
+  .ticket-card-symbol { height: 36px; grid-row: auto; }
+  .ticket-card-symbol svg { width: 18px; }
+  .ticket-card .ticket-card-actions { grid-column: 1 / -1; }
 }
 
 @media (max-width: 900px) {
