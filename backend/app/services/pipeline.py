@@ -105,7 +105,7 @@ class Pipeline:
 
         pool = [place for place in pool if place.canonicalId != origin.place_id]
         package_locks = {name for name in intent.must_visit if name.startswith("viator:")}
-        locked = resolve_locked([name for name in intent.must_visit if name not in package_locks], pool)
+        locked = resolve_locked([name for name in intent.must_visit if name not in package_locks], pool, region=prefs.region)
         pool = filter_avoided(pool, intent.avoid, locked)
         destination_id = trip.destination.id if prefs.tripEnd == "destination" else None
         initial_matrix = await self.geo.origin_matrix(origin.place_id, pool, prefs, destination_id=destination_id)

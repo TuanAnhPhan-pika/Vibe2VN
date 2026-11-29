@@ -802,3 +802,23 @@ async def test_chat_llm_parses_natural_phrasing_into_surgical_replan_action(monk
         "placeId": "Nhà Gỗ Cafe - Wood House Coffee Cần Thơ",
         "replacementQuery": "Chợ nổi Cái Răng",
     }
+
+
+def test_must_visit_respects_vietnamese_diacritics_pho_co_vs_pho_co():
+    from app.errors import PlannerError
+    from app.schemas import Location, Place
+    from app.services.place_pool import resolve_locked
+
+    pho_shop = Place(
+        canonicalId="goong:pho_shop", name="Phở Cổ Hà Nội", category="catering.restaurant",
+        location=Location(lat=21.03, lng=105.85), address="Hà Nội", tags=["food"], sources=[], dataStatus="live",
+    )
+    old_quarter = Place(
+        canonicalId="goong:old_quarter", name="Phố Cổ Hà Nội", category="tourism.sights",
+        location=Location(lat=21.034, lng=105.852), address="Hoàn Kiếm, Hà Nội", tags=["explore"], sources=[], dataStatus="live",
+    )
+    # "phố cổ" with diacritics MUST match "Phố Cổ Hà Nội", NEVER "Phở Cổ Hà Nội"
+    assert resolve_locked(["phố cổ"], [pho_shop, old_quarter], region="Hà Nội") == {"goong:old_quarter"}
+    with pytest.raises(PlannerError) as exc:
+        resolve_locked(["phố cổ"], [pho_shop], region="Hà Nội")
+    assert exc.value.code == "UNRESOLVED_MUST_VISIT"

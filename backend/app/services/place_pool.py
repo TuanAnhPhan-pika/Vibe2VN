@@ -82,10 +82,36 @@ def experience_queries(tags, region, dna=None):
     return [f"{term} {region}" for term in terms[:7]]
 
 
-def resolve_locked(names, candidates):
+def _norm_accent(value: str) -> str:
+    return " ".join(value.strip().lower().split())
+
+
+def _has_diacritics(value: str) -> bool:
+    return _norm_accent(value) != plain(value).strip()
+
+
+def _exact_place_name_match(candidate_name: str, requested_name: str, region: str = "") -> bool:
+    req = _norm_accent(requested_name)
+    cand = _norm_accent(candidate_name)
+    req_with_region = _norm_accent(f"{requested_name} {region}") if region else ""
+    if _has_diacritics(requested_name):
+        # Respect Vietnamese diacritics so "Phố cổ Hà Nội" never silently matches "Phở Cổ Hà Nội".
+        if cand == req or (req_with_region and cand == req_with_region):
+            return True
+        # Also allow unaccented candidate names (e.g. "Pho Co Ha Noi") if candidate itself has no diacritics.
+        if not _has_diacritics(candidate_name):
+            return plain(cand) == plain(req) or (bool(req_with_region) and plain(cand) == plain(req_with_region))
+        return False
+    return plain(cand) == plain(req) or (bool(req_with_region) and plain(cand) == plain(req_with_region))
+
+
+def resolve_locked(names, candidates, *, region: str = ""):
     locked = set()
     for name in names:
-        matches = [p for p in candidates if p.canonicalId == name or plain(p.name) == plain(name)]
+        matches = [
+            p for p in candidates
+            if p.canonicalId == name or _exact_place_name_match(p.name, name, region=region)
+        ]
         if len(matches) != 1:
             raise PlannerError("UNRESOLVED_MUST_VISIT", f"Cần xác nhận chính xác điểm bắt buộc “{name}”. Chọn ID từ danh sách địa điểm, không tự suy đoán.", details=[{"name": name, "choices": [{"id": p.canonicalId, "name": p.name, "address": p.address} for p in candidates if plain(name) in plain(p.name)]}])
         locked.add(matches[0].canonicalId)
@@ -226,13 +252,21 @@ class PlaceDataPool:
                 place = await self.places.details(name, prefs)
                 if place:
                     by_id[place.canonicalId] = place
-            elif not any(plain(p.name) == plain(name) for p in by_id.values()):
+            elif not any(_exact_place_name_match(p.name, name, region=prefs.region) for p in by_id.values()):
                 choices = await self.places.resolve(name + " " + prefs.region, prefs)
-                exact = [p for p in choices if plain(p.name) == plain(name)]
+                exact = [p for p in choices if _exact_place_name_match(p.name, name, region=prefs.region)]
                 if len(exact) != 1:
+                    req_acc = _norm_accent(name)
+                    ordered_choices = sorted(
+                        choices,
+                        key=lambda p: (
+                            0 if req_acc in _norm_accent(p.name) else 1,
+                            0 if plain(name) in plain(p.name) else 1,
+                        ),
+                    )
                     raise PlannerError("AMBIGUOUS_PLACE", f"Tên “{name}” chưa đủ rõ; hãy chọn đúng địa điểm.", details=[{
                         "name": name,
-                        "choices": [{"id": p.canonicalId, "name": p.name, "address": p.address} for p in choices],
+                        "choices": [{"id": p.canonicalId, "name": p.name, "address": p.address} for p in ordered_choices],
                     }])
                 by_id[exact[0].canonicalId] = exact[0]
         if not by_id:
