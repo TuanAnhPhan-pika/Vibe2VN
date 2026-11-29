@@ -532,7 +532,7 @@ async def test_ai_matching_adjusts_duration_weight_venue_kind_and_meal_role(monk
     assert by_id["st"].visitDurationMinutes == 25
     assert by_id["st"].activityWeight == 1
     assert [m.activityIndex for m in by_id["st"].activityMatches] == [1]
-    assert venue_kind(by_id["bar1"]) is None
+    assert venue_kind(by_id["bar1"]) == "nightlife"
     assert venue_kind(by_id["pho1"]) == "restaurant"
     assert _time_context_adjustment(by_id["pho1"], day_start, []) >= 40.0
     assert _time_context_adjustment(by_id["bar1"], day_start.replace(hour=18, minute=30), []) < 40.0

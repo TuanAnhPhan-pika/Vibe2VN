@@ -293,8 +293,9 @@ function suggestedActivityText(
 ): string {
   const arriveDate = new Date(stop.arriveAt)
   const arriveHour = Number.isNaN(arriveDate.getTime()) ? 12 : arriveDate.getHours()
-  const combined = `${stop.place.category} ${(stop.place.experienceFeatures ?? []).join(' ')}`.toLowerCase()
-  const isCafe = /coffee|cafe|tea|bakery/.test(combined)
+  const combined = `${stop.place.name} ${stop.place.category} ${(stop.place.experienceFeatures ?? []).join(' ')}`.toLowerCase()
+  const isNightlife = /\b(bar|pub|club|nightlife|lounge|cocktail|nobar|speakeasy)\b/.test(combined)
+  const isCafe = !isNightlife && /coffee|cafe|tea|bakery|cà phê|ca phe/.test(combined)
 
   if (stop.matchedActivityIndex != null && activities[stop.matchedActivityIndex]) {
     const matchedName = activities[stop.matchedActivityIndex].name
@@ -311,6 +312,9 @@ function suggestedActivityText(
   if (reason && reason !== GENERIC_REASON && !(arriveHour >= 11 && MORNING_ONLY_ACTIVITY_RE.test(reason))) {
     const cleaned = reason.replace(/\s*\([^)]*[._][^)]*\)/g, '').trim()
     return `Gợi ý hoạt động: ${cleaned}`
+  }
+  if (isNightlife) {
+    return 'Gợi ý hoạt động: Chill bar đêm, đồ uống & âm nhạc'
   }
   if (isCafe) {
     if (periodKey === 'morning' && arriveHour < 10) {

@@ -992,3 +992,67 @@ async def test_planner_blocks_bbq_before_11am_boosts_sightseeing_and_schedules_l
     assert len(lunch_meals) <= 1
     # Late-night bar must be scheduled when dayEndHour=24
     assert "g:bar" in by_id and by_id["g:bar"].arriveAt.hour >= 18
+
+
+@pytest.mark.asyncio
+async def test_planner_blocks_back_to_back_hills_and_bars_and_daytime_bar():
+    from app.domain.experience import venue_kind
+    from app.domain.planner import schedule
+    from app.schemas import Location, OpenWindow, Place, Preferences, RouteLeg
+    from app.timezones import VN
+
+    origin_id, dest_id = "origin:dl", "dest:dl"
+    start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    all_day = [OpenWindow(start=datetime(2026, 12, 1, 7, 0, tzinfo=VN), end=datetime(2026, 12, 1, 23, 30, tzinfo=VN))]
+
+    def mk(pid, name, cat, tags, lat, score=85.0):
+        return Place(
+            canonicalId=pid, name=name, category=cat, location=Location(lat=lat, lng=108.44),
+            address="Đà Lạt", tags=tags, rating=4.7, ratingCount=400, openWindows=all_day,
+            visitDurationMinutes=90, score=score, dataStatus="live", sources=[],
+        )
+
+    hill1 = mk("g:h1", "Đồi Thiên Phúc Đức", "tourism.attraction", ["nature"], 11.94, score=90)
+    hill2 = mk("g:h2", "Đồi Đa Phú", "tourism.attraction", ["nature"], 11.945, score=89)
+    # Bars misclassified as tourism.attraction by Serper must still be recognized as nightlife
+    bar1 = mk("g:b1", "DEEM (ĐÊM) Cocktail Bar Đà Lạt", "tourism.attraction", [], 11.95, score=95)
+    bar2 = mk("g:b2", "444 - Cocktail Lovers", "tourism.attraction", [], 11.955, score=94)
+    dinner = mk("g:d1", "Tiệm Nướng Thương Thương", "catering.restaurant", ["food", "restaurant"], 11.96, score=86)
+
+    assert venue_kind(bar1) == "nightlife"
+    assert venue_kind(bar2) == "nightlife"
+
+    places = [hill1, hill2, bar1, bar2, dinner]
+    ids = [origin_id, dest_id, *(p.canonicalId for p in places)]
+
+    def make_leg(a, b, dep):
+        return RouteLeg(
+            fromPlaceId=a, toPlaceId=b, mode="TWO_WHEELER", departureTime=dep,
+            distanceMeters=2500, durationSeconds=600, routeStatus="OK", source="test",
+        )
+
+    matrix = {(a, b): make_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return make_leg(a, b, dep)
+
+    # 1. Full day until 24:00 -> at most 1 hill, at most 1 cocktail bar, and bar must be >= 18:00
+    prefs_late = Preferences(
+        origin="Đà Lạt", region="Đà Lạt", days=1, startAt=start, dayEndHour=24,
+        maxOneWayKm=50, budgetVnd=3_000_000, travelers=2, travelMode="TWO_WHEELER",
+        tripEnd="destination", wishes="thích săn mây và bar chill đêm muộn", useDemoVideo=False,
+    )
+    days_late, _, _, _ = await schedule(places, prefs_late, set(), origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    stops_late = days_late[0].stops
+    hills_scheduled = [s for s in stops_late if s.place.canonicalId in {"g:h1", "g:h2"}]
+    bars_scheduled = [s for s in stops_late if s.place.canonicalId in {"g:b1", "g:b2"}]
+    assert len(hills_scheduled) <= 1
+    assert len(bars_scheduled) == 1
+    assert bars_scheduled[0].arriveAt.hour >= 18
+
+    # 2. Daytime-only trip (08:00 - 17:00) -> NO cocktail bar scheduled during daytime!
+    prefs_day = prefs_late.model_copy(update={"dayEndHour": 17, "wishes": "tham quan ngắm cảnh"})
+    days_day, _, _, _ = await schedule(places, prefs_day, set(), origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    bars_day = [s for s in days_day[0].stops if s.place.canonicalId in {"g:b1", "g:b2"}]
+    assert len(bars_day) == 0

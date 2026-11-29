@@ -141,6 +141,11 @@ def is_temple_place(place) -> bool:
     return bool(_TEMPLE_NAME_RE.search(plain(place.name))) or place.category.lower() in {"place_of_worship", "religion.place_of_worship"}
 
 
+_NIGHTLIFE_NAME_RE = re.compile(
+    r"\b(cocktail|lounge|beer club|nightclub|night club|pub|bar|nobar|speakeasy|acoustic bar)\b"
+)
+
+
 def venue_kind(place):
     category = place.category.lower()
     name_plain = plain(place.name)
@@ -152,10 +157,16 @@ def venue_kind(place):
     ai_kind = getattr(place, "aiVenueKind", None)
     if ai_kind == "restaurant":
         return "seafood" if "seafood" in tags else "restaurant"
-    if ai_kind in {"cafe", "park", "market", "shopping", "beach"}:
+    if ai_kind in {"cafe", "park", "market", "shopping", "beach", "nightlife"}:
         return ai_kind
-    if ai_kind in {"attraction", "nightlife"}:
-        return None
+    if ai_kind == "attraction":
+        return "nightlife" if _NIGHTLIFE_NAME_RE.search(name_plain) else None
+    if (
+        category in {"bar", "pub", "nightclub", "catering.bar", "catering.pub"}
+        or bool({"nightlife", "bar"} & tags)
+        or _NIGHTLIFE_NAME_RE.search(name_plain)
+    ):
+        return "nightlife"
     if _CAFE_NAME_RE.search(name_plain) and not re.search(r"\b(hai san|nha hang|quan an|lau|nuong|com )\b", name_plain):
         return "cafe"
     if _BEACH_NAME_RE.search(name_plain):

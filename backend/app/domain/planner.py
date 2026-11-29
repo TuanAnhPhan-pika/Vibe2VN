@@ -74,6 +74,29 @@ def _is_sightseeing_place(place: Place) -> bool:
     return venue_kind(place) in {None, "attraction", "park", "beach"}
 
 
+def _attraction_subkind(place: Place) -> str | None:
+    if venue_kind(place) not in {None, "attraction", "park"}:
+        return None
+    name = plain(place.name)
+    if re.search(r"\b(doi|nui|dinh|san may)\b", name):
+        return "hill"
+    if re.search(r"\b(thac|waterfall)\b", name):
+        return "waterfall"
+    if re.search(r"\b(ho|lake)\b", name) and "ho chi minh" not in name:
+        return "lake"
+    if re.search(r"\b(nong trai|farm|vuon thu|vuon dau|hai dau)\b", name):
+        return "farm"
+    if re.search(r"\b(vuon hoa|thung lung hoa|canh dong hoa)\b", name):
+        return "flower_garden"
+    if re.search(r"\b(bao tang|museum)\b", name):
+        return "museum"
+    return None
+
+
+def _is_sunset_bar(place: Place) -> bool:
+    return venue_kind(place) == "nightlife" and bool(re.search(r"\b(sunset|hoang hon)\b", plain(place.name)))
+
+
 def _is_night_only_place(place: Place) -> bool:
     if place.dataStatus == "fixture":
         return False
@@ -205,7 +228,10 @@ async def schedule(
         wishes_plain = plain(prefs.wishes)
         food_tour_mode = any(k in wishes_plain for k in ("food tour", "foodtour", "chuyen an", "an lien tuc"))
         cafe_hopping_mode = any(k in wishes_plain for k in ("cafe hopping", "ca phe hopping", "quan cafe lien tiep"))
+        bar_hopping_mode = any(k in wishes_plain for k in ("bar hopping", "pub crawl", "nhieu quan bar", "nhieu bar"))
+        wants_multi_hill = any(k in wishes_plain for k in ("nhieu doi", "cac doi", "san may nhieu"))
         max_cafes = 4 if cafe_hopping_mode else (2 if (day_span_hours >= 12 or prefs.dayEndHour >= 22) else 1)
+        max_nightlife = 3 if bar_hopping_mode else 1
         max_meals = 5 if food_tour_mode else 3
         wants_market_wish = any(k in wishes_plain for k in ("cho", "mua sam"))
         wants_park_wish = any(k in wishes_plain for k in ("cong vien", "park"))
@@ -343,9 +369,15 @@ async def schedule(
                         for stop in [*prior_stops, *stops]
                     ):
                         continue
+                    subkind = _attraction_subkind(place)
+                    prev_subkind = _attraction_subkind(stops[-1].place) if stops else None
                     if (
                         (kind == "cafe" and not cafe_hopping_mode and prev_kind == "cafe") or
                         (kind == "cafe" and sum(1 for stop in stops if venue_kind(stop.place) == "cafe") >= max_cafes) or
+                        (kind == "nightlife" and not bar_hopping_mode and prev_kind == "nightlife") or
+                        (kind == "nightlife" and sum(1 for stop in stops if venue_kind(stop.place) == "nightlife") >= max_nightlife) or
+                        (subkind is not None and subkind == prev_subkind) or
+                        (subkind == "hill" and not wants_multi_hill and sum(1 for stop in stops if _attraction_subkind(stop.place) == "hill") >= 1) or
                         (kind == "park" and not wants_park_wish and prev_kind == "park") or
                         (kind == "park" and not wants_park_wish and sum(1 for stop in stops if venue_kind(stop.place) == "park") >= 1) or
                         (kind == "park" and not wants_park_wish and sum(1 for stop in [*prior_stops, *stops] if venue_kind(stop.place) == "park") >= 2) or
@@ -382,6 +414,11 @@ async def schedule(
                         dinner_floor = day_start.replace(hour=17, minute=30, second=0, microsecond=0)
                         if day_end >= dinner_floor and earliest_base < dinner_floor:
                             earliest_base = dinner_floor
+                if not required and place.dataStatus != "fixture" and venue_kind(place) == "nightlife":
+                    bar_floor_hour = 16 if _is_sunset_bar(place) else 18
+                    bar_floor = day_start.replace(hour=bar_floor_hour, minute=0, second=0, microsecond=0)
+                    if day_end >= bar_floor and earliest_base < bar_floor:
+                        earliest_base = bar_floor
                 if _is_night_only_place(place) or (over_unit_budget and not need_forced_meal and need_forced_dinner):
                     night_floor = day_start.replace(hour=18, minute=0, second=0, microsecond=0)
                     if day_end >= night_floor and earliest_base < night_floor:
@@ -408,6 +445,10 @@ async def schedule(
                     continue
                 if _is_night_only_place(place) and arrival.hour < 18:
                     continue
+                if not required and place.dataStatus != "fixture" and venue_kind(place) == "nightlife":
+                    bar_min_hour = 16 if _is_sunset_bar(place) else 18
+                    if arrival.hour < bar_min_hour:
+                        continue
                 if not required and place.preferredTimeSlot == "early_morning" and arrival.hour > 10:
                     continue
                 if not required and place.dataStatus != "fixture" and len(sessions) < 3:
@@ -569,6 +610,13 @@ async def schedule(
                             )
                             if dinner_start > start_clock and day_end >= day_start.replace(hour=17, minute=30, second=0, microsecond=0):
                                 start_clock = dinner_start
+                    if place.canonicalId not in locked and place.dataStatus != "fixture" and venue_kind(place) == "nightlife":
+                        bar_floor_hour = 16 if _is_sunset_bar(place) else 18
+                        bar_start = day_start.replace(hour=bar_floor_hour, minute=0, second=0, microsecond=0) - timedelta(
+                            seconds=matrix.get((location, place.canonicalId)).durationSeconds, minutes=BUFFER_MINUTES
+                        )
+                        if bar_start > start_clock and day_end >= day_start.replace(hour=bar_floor_hour, minute=0, second=0, microsecond=0):
+                            start_clock = bar_start
                     if _is_night_only_place(place) or (over_unit_budget and not need_forced_meal and need_forced_dinner):
                         night_start = day_start.replace(hour=18, minute=0, second=0, microsecond=0) - timedelta(
                             seconds=matrix.get((location, place.canonicalId)).durationSeconds, minutes=BUFFER_MINUTES
