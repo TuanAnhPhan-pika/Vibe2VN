@@ -21,3 +21,16 @@ Hướng giao diện: Framed sheet, seed 337948311; nền xanh xám rất nhạt
 ## Xác minh Geoapify và Gemini
 
 Backend local chạy với Geoapify cho địa điểm và định tuyến, Gemini cho video và `DEMO_PROVIDER=0`. Đã tạo lịch thật TP.HCM → Vũng Tàu từ YouTube công khai ở chế độ xe máy và tính lại V2 ở chế độ ô tô. Lịch xe máy gồm hai quán cà phê có giờ niêm yết. Các ứng viên thiếu giờ bị loại khỏi lịch và giá chưa có nguồn được giữ trống. Đã kiểm tra giao diện bản đồ ở 1440px và 390px với phản hồi thu từ lần chạy thật.
+
+## Cập nhật 29–30/11/2026 (Live Goong + Serper + Gemini/Groq)
+
+- **Stack live hiện đang vận hành:** `MAP_PROVIDER=goong` (Goong Places + DistanceMatrix 1 origin/lần có binary-split khi gặp HTTP 400 `NOT_FOUND` + Directions), `SerperPlaces` (Google Maps + Reviews có xoay vòng key & cooldown), `Gemini` / `Groq` cho bóc tách chat, AI matching và vision. Đã triển khai frontend trên Vercel (`https://www.vibe2vn.ggff.net/`) và backend trên Render.
+- **Chatbot & Replan:** Hỗ trợ bóc tách câu tiếng Việt tự nhiên (gồm tự trích `mustVisit` + `mustVisitTimings`, nhận diện phân biệt dấu như *Phố Cổ* vs *Phở Cổ*), và surgical replan (`replace` / `remove`) giữ nguyên các điểm khác trong lịch.
+- **Mở rộng chuyến nhiều ngày & Query Routing:**
+  - Shortlist mở rộng động theo số ngày (`32 + max(0, days - 2) * 12`), loại bỏ ứng viên không có rating và điểm thấp, chạy AI matching (20 điểm/lô) và tagging (32 điểm/lô) song song.
+  - `SerperPlaces` có bộ nhận diện hoạt động đặc thù mở rộng (bar/pub/lounge, săn mây, bida, karaoke, pickleball, spa, workshop, farm, vườn hoa, leo núi, zipline...), giữ tiếng Việt có dấu cho hoạt động từ DNA, trần query theo ngày (`7 / 8 / 9`), luôn khóa cứng 1 slot quán ăn, chống trùng query cafe và phát cảnh báo khi vượt trần.
+- **Chất lượng lịch trình (Planner & UI):**
+  - Phân loại chuẩn `venue_kind = "nightlife"` cho bar/pub/cocktail/lounge; chặn bar/club ban ngày (từ `18:00`, sunset bar từ `16:00`), tối đa 1 bar/ngày và không xếp 2 đồi/thác/hồ/farm cùng kiểu liên tiếp.
+  - Giờ ăn sinh học: không xếp bữa chính (BBQ/nướng/lẩu/cơm) trước `11:00`, không xếp 2 bữa trưa liên tiếp trước `17:30`, cộng điểm đa dạng điểm tham quan ban ngày và giữ khung ăn tối + bar/chợ đêm khi `dayEndHour >= 22`.
+  - Nhãn gợi ý trên thẻ UI (`Results.tsx`) đúng theo khung giờ (không gắn *"săn mây / bình minh"* cho cafe từ `11:00` trở đi; nhận diện đúng thẻ cocktail bar).
+- **Kiểm thử hiện tại:** `147 passed` ở backend (`pytest -q`), `npm run build` xanh ở frontend, đã kiểm thử live các tuyến TP.HCM → Huế, TP.HCM → Phú Quốc (3 ngày) và TP.HCM → Đà Lạt (3 ngày đi đêm). Connector Foody và connector tải video mạng xã hội vẫn tắt cho tới khi có quyền truy cập phù hợp.

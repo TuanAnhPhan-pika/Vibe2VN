@@ -24,18 +24,28 @@ Vibe2VN/
       errors.py                 # lỗi có code/details
       services/
         chat.py                 # hội thoại theo trường, stateless
-        video_understanding.py  # A · file/URL -> ExperienceDNA
+        chat_llm.py             # bóc tách câu chat tiếng Việt & surgical replan bằng LLM
+        video_understanding.py  # A · file/URL hoặc wishes -> ExperienceDNA
         intent_parser.py        # B · wishes -> TripIntent
         place_pool.py           # D · truy vấn, hợp nhất, chuẩn hóa ứng viên
+        ai_matching.py          # Tier-2 AI semantic matching (song song 20 điểm/lô)
+        place_tagger.py         # gắn nhãn trải nghiệm song song (32 điểm/lô)
+        affiliate.py            # gợi ý đặt phòng/di chuyển (Traveloka, Trip.com, Vexere...)
         video_frames.py         # temporary upload, FFprobe/FFmpeg, cleanup
-        ai_vision.py            # Responses API + strict JSON Schema
+        ai_vision.py            # OpenAI Vision + strict JSON Schema
+        gemini_vision.py        # Gemini JSON/Vision adapter (xoay vòng key)
+        groq_vision.py          # Groq JSON/Vision adapter
         pipeline.py             # khởi tạo adapter và điều phối A–G
       providers/
-        http.py                 # timeout, semaphore, tối đa 3 attempts
+        http.py                 # timeout, semaphore, retry có giới hạn
+        key_health.py           # theo dõi cooldown/sức khỏe API key theo provider
+        serper_places.py        # Google Maps & Reviews qua Serper (query routing + trần động)
+        goong_places.py         # geocode, tìm điểm và chi tiết Goong Maps
+        goong_routes.py         # DistanceMatrix (1 origin/lần + binary split 400) & Directions
         geoapify_places.py      # geocode, tìm điểm, chi tiết và giờ từ OpenStreetMap
         geoapify_routes.py      # ma trận thời gian/khoảng cách, tuyến từng chặng
         place_evidence.py       # giá website và rating cho danh sách rút gọn
-        serpapi_places.py       # đánh giá và khoảng chi tiêu do khách báo
+        serpapi_places.py       # đánh giá và khoảng chi tiêu do khách báo (fallback)
         viator.py               # danh mục, phần bao gồm, điểm hẹn, lịch gói
         google_places.py        # Search/Details/Photo, normalize, opening periods
         google_routes.py        # matrix theo index, partial batches, final route quotes
@@ -43,11 +53,14 @@ Vibe2VN/
         video_source.py         # tải HTTPS hoặc nhận byte stream từ connector
         demo.py                 # fixture provider có nhãn
       domain/
+        experience.py           # phân loại venue_kind (gồm nightlife), nhận diện chùa/brand/facets
         geo_filter.py           # C · resolve xuất phát, lọc km/trạng thái
-        matcher.py              # E · lọc điều kiện, chấm điểm và chọn top N
+        matcher.py              # E · lọc điều kiện, chấm điểm và chọn shortlist theo số ngày
         route_opening_check.py  # F · ma trận, kiểm tra giờ và tuyến tại ETA
-        planner.py              # G · chọn và xếp điểm, tính tổng, trả cảnh báo
-        replan.py               # refresh dữ liệu, version/diff, không DB
+        day_order.py            # tối ưu thứ tự chặng trong ngày
+        visit_cost.py           # ước lượng chi phí tham quan & di chuyển
+        planner.py              # G · chọn và xếp điểm, giờ ăn/nightlife, đa dạng, tính tổng
+        replan.py               # refresh dữ liệu, surgical replace/remove, version/diff, không DB
       fixtures/places.json      # POI giả lập, không chứa Google Maps content
     tests/
   docs/
@@ -102,10 +115,14 @@ Giữ `pipeline.py` ở vai trò tổ chức thứ tự, đóng kết nối và 
 | Attribution, freshness và MOCK | `Source`, `Photo`, `Results.tsx`, nguồn trạng thái |
 | Foody có điều kiện cấp phép | adapter chỉ gọi endpoint đã cấu hình khi bật cả cờ cho phép và sử dụng |
 
-## Các quyết định MVP
+## Các quyết định vận hành hiện tại
 
-Chat theo từng trường + rules là phạm vi ban đầu; phần video live dùng Vision LLM. Planner dùng heuristic có phạt thời gian đi/chờ, không tối ưu toàn cục. Mỗi ngày xuất phát và quay về origin; chưa hỗ trợ tour qua đêm ở nơi lưu trú khác. Điểm không có giờ mở được loại khỏi lịch thay vì khẳng định đang mở. Thiếu lịch khả thi cho đủ số ngày phải cảnh báo, không nhân bản POI để lấp lịch.
+Chat hỗ trợ cả nhập tự nhiên qua LLM (`chat_llm.py`) lẫn chỉnh từng trường trong modal; đầu vào video là tùy chọn (có thể lập lịch trực tiếp từ mô tả chat qua `analyze_wishes_to_dna`).
+
+Discovery với `SerperPlaces` mặc định chạy `4–5 query` (1–2 ngày), `5–6` (3 ngày), `6–7` (4–5+ ngày), và tự nới lên trần `7 / 8 / 9 query` khi người dùng yêu cầu nhiều hoạt động đặc thù (kèm cảnh báo nếu vượt trần). Luôn giữ tối thiểu 1 slot quán ăn, chống trùng query cafe, và giữ tiếng Việt có dấu cho hoạt động trích từ DNA. Shortlist mở rộng theo số ngày (`32 + max(0, days - 2) * 12`) với AI matching song song 20 điểm/lô và tagging 32 điểm/lô.
+
+Planner hỗ trợ cả đi về trong ngày (`tripEnd="origin"`) và lưu trú tại điểm đến nhiều ngày (`tripEnd="destination"`). Bữa ăn chính (không phải điểm tâm) được dời sang từ `11:00`, bữa thứ 2 sau bữa trưa dời sang `17:30`; bar/club/lounge không xếp ban ngày (từ `18:00`, sunset bar từ `16:00`), tối đa 1 bar/ngày và không xếp 2 đồi/thác/hồ/farm cùng kiểu liên tiếp. Khi `dayEndHour >= 22`, planner giữ khung tối/đêm cho ăn tối, chợ đêm hoặc bar chill thay vì dừng sớm lúc chiều. Điểm không có giờ mở được loại khỏi lịch thay vì khẳng định đang mở.
 
 Tổng chi phí chỉ gồm các điểm có giá tham khảo nhân số người. Xăng xe, phí đường, lưu trú và khoản chưa biết luôn nêu riêng. `budgetHard` giới hạn phần giá POI đã biết và loại POI không có giá; không bảo đảm tổng chuyến đi nếu các khoản khác chưa có báo giá.
 
-Bản đồ Geoapify hiển thị vị trí điểm trên OpenStreetMap, kèm giờ dự kiến, thời gian và khoảng cách tuyến Geoapify. Các chặng dùng cấu hình định tuyến theo phương tiện đã chọn. Giờ mở cửa từ OpenStreetMap được kiểm tra cho toàn bộ khung giờ ghé và được đánh dấu theo lịch niêm yết. Adapter Google có liên kết từng chặng và polyline theo phản hồi nguồn. Demo dùng sơ đồ thứ tự có nhãn giả lập.
+Bản đồ hỗ trợ Goong Maps / Geoapify / Google Maps theo cấu hình `MAP_PROVIDER`, hiển thị vị trí điểm, giờ dự kiến, thời gian và khoảng cách từng chặng theo đúng phương tiện đã chọn (`TWO_WHEELER` hoặc `DRIVE`). Demo dùng sơ đồ thứ tự có nhãn giả lập `MOCK`.
