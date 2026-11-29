@@ -312,6 +312,15 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
     for key in scalar_keys:
         val = patch.get(key)
         if val is not None and val != "":
+            if key == "travelMode":
+                mode_aliases = {
+                    "FOUR_WHEELER": "DRIVE", "CAR": "DRIVE", "OTO": "DRIVE", "O_TO": "DRIVE",
+                    "MOTORBIKE": "TWO_WHEELER", "BIKE": "TWO_WHEELER", "XE_MAY": "TWO_WHEELER",
+                    "WALKING": "WALK", "DI_BO": "WALK",
+                }
+                val = mode_aliases.get(str(val).strip().upper(), val)
+                if val not in ("DRIVE", "TWO_WHEELER", "WALK"):
+                    continue
             data[key] = val
     pc = patch.get("partyComposition")
     if isinstance(pc, dict):
@@ -338,7 +347,8 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
             data[list_key] = merged[:12]
     if patch.get("wishes"):
         existing = (data.get("wishes") or "").strip()
-        new_wish = str(patch["wishes"]).strip()
+        raw_wish = patch["wishes"]
+        new_wish = ", ".join(str(x).strip() for x in raw_wish if str(x).strip()) if isinstance(raw_wish, list) else str(raw_wish).strip()
         data["wishes"] = f"{existing}; {new_wish}" if existing and new_wish.lower() not in existing.lower() else (new_wish or existing)
     if isinstance(patch.get("mustVisit"), list):
         raw_items = [str(x).strip() for x in patch["mustVisit"] if str(x).strip()]
