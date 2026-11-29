@@ -46,7 +46,7 @@ Ví dụ preferences:
 }
 ```
 
-`intercityMode` nhận `unspecified`, `self_drive`, `flight`, `train`, `bus` hoặc `ferry`. Giao diện mặc định gửi `unspecified` và lập lịch tại điểm đến khi người dùng bỏ qua phương tiện chặng đến. Bỏ trường này hoặc gửi `null` trong `Preferences` giữ cách lập lịch đường bộ của API cũ.
+`intercityMode` nhận `unspecified`, `self_drive`, `flight`, `train`, `bus` hoặc `ferry`. Chat gửi `draft.intercityMode: null` khi chưa trả lời để hỏi sau điểm đến. Bấm **Bỏ qua** lưu `unspecified` và lập lịch tại điểm đến. Bỏ trường này hoặc gửi `null` trong `Preferences` giữ cách lập lịch đường bộ của API cũ.
 
 `travelMode` nhận `DRIVE`, `TWO_WHEELER` hoặc `WALK`. Ngày giờ dùng ISO 8601 có offset. Với `self_drive`, `startAt` là giờ khởi hành và `maxOneWayKm` là giới hạn đường bộ từ nơi xuất phát. Với `unspecified`, máy bay, tàu, xe khách hoặc phà, `startAt` là giờ bắt đầu tham quan. `travelMode` áp dụng cho các chặng tại điểm đến, `Plan.originPoint` là điểm bắt đầu lịch tham quan tại đó, và tổng khoảng cách, thời gian, chi phí chỉ tính lịch tham quan.
 

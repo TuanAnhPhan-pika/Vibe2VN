@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from './api/client'
-import { maxRoadKm, plansAtDestination } from './state'
+import { maxRoadKm } from './state'
 import type { Draft, TripDistance } from './types'
 
 export function useTripDistance({ origin, region, travelMode, intercityMode }: Draft, enabled = true) {
@@ -8,7 +8,7 @@ export function useTripDistance({ origin, region, travelMode, intercityMode }: D
   const [result, setResult] = useState<{ key: string; distance?: TripDistance; error?: string }>()
   const start = origin?.trim()
   const end = region?.trim()
-  const key = enabled && !plansAtDestination(intercityMode) && start && start.length >= 2 && end && end.length >= 2 && travelMode
+  const key = enabled && intercityMode === 'self_drive' && start && start.length >= 2 && end && end.length >= 2 && travelMode
     ? JSON.stringify([start, end, travelMode, retryCount]) : null
   useEffect(() => {
     if (!key || !start || !end || !travelMode) return

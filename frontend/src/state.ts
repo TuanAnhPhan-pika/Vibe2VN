@@ -1,10 +1,10 @@
 import type { ChatField, Draft, IntercityMode, Place, Preferences, Weights } from './types'
 
-export const emptyDraft = (): Draft => ({ origin: null, region: null, startAt: null, days: null, intercityMode: 'unspecified', travelMode: null, tripEnd: 'destination', transport: null, maxOneWayKm: null, budgetVnd: null, travelers: null, partyComposition: null, pace: 'balanced', stopsPerDay: null, activeSessions: ['morning', 'afternoon', 'evening'], dietaryConstraints: [], accessibilityNotes: [], wishes: '', mustVisit: [], avoid: [], budgetHard: false, weights: { vibe: 50, price: 20, reviews: 15, proximity: 15 }, useDemoVideo: false, dayEndHour: 22, vibeMode: 'balanced' })
+export const emptyDraft = (): Draft => ({ origin: null, region: null, startAt: null, days: null, intercityMode: null, travelMode: null, tripEnd: 'destination', transport: null, maxOneWayKm: null, budgetVnd: null, travelers: null, partyComposition: null, pace: 'balanced', stopsPerDay: null, activeSessions: ['morning', 'afternoon', 'evening'], dietaryConstraints: [], accessibilityNotes: [], wishes: '', mustVisit: [], avoid: [], budgetHard: false, weights: { vibe: 50, price: 20, reviews: 15, proximity: 15 }, useDemoVideo: false, dayEndHour: 22, vibeMode: 'balanced' })
 export const formatEndHour = (hour: number) => hour >= 24 ? `${String(hour - 24).padStart(2, '0')}:00 (đêm${hour > 24 ? ' muộn' : ''})` : `${hour}:00`
 export const vibeModeName = { balanced: 'Cân bằng', strict: 'Theo sát video', flexible: 'Linh hoạt' }
 export const nextDraftField = (d: Draft): ChatField =>
-  (['origin', 'region', 'startAt', 'days', 'travelMode', 'budgetVnd', 'travelers'] as const)
+  (['origin', 'region', 'intercityMode', 'startAt', 'days', 'travelMode', 'budgetVnd', 'travelers'] as const)
     .find(key => d[key] === null || d[key] === '') ?? null
 export const ready = (d: Draft): d is Preferences => nextDraftField(d) === null
 export const maxRoadKm = 3000

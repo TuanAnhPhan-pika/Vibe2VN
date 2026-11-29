@@ -14,7 +14,7 @@ type Props = { value: Draft; onSave: (value: Draft) => void; disabled: boolean }
 export function Preferences({ value, onSave, disabled }: Props) {
   const [draft, setDraft] = useState(value)
   const [error, setError] = useState('')
-  const localPlan = plansAtDestination(draft.intercityMode)
+  const localPlan = draft.intercityMode === null || plansAtDestination(draft.intercityMode)
   const bookedIntercity = usesIntercityTransport(draft.intercityMode)
   const range = useTripDistance(draft)
   const pricedTransport = draft.travelMode !== 'WALK' && draft.transport && draft.transport.method !== 'self' ? draft.transport : null
@@ -48,17 +48,18 @@ export function Preferences({ value, onSave, disabled }: Props) {
     <div className="form-grid">
       <label>Điểm xuất phát<input maxLength={200} value={draft.origin ?? ''} onChange={e => routeText('origin', e.target.value)} placeholder="TP.HCM" /></label>
       <label>Điểm đến<input maxLength={200} value={draft.region ?? ''} onChange={e => routeText('region', e.target.value)} placeholder="Đà Lạt" /></label>
-      <label className="wide">Phương tiện chặng đến (tùy chọn)
-        <select value={draft.intercityMode ?? 'self_drive'} onChange={e => {
-          const mode = e.target.value as NonNullable<Draft['intercityMode']>
+      <label className="wide">Phương tiện chặng đến
+        <select value={draft.intercityMode ?? ''} onChange={e => {
+          const mode = (e.target.value || null) as Draft['intercityMode']
           setDraft(prev => ({
             ...prev, intercityMode: mode, maxOneWayKm: null,
-            startAt: plansAtDestination(prev.intercityMode) === plansAtDestination(mode) ? prev.startAt : null,
+            startAt: mode && localPlan !== plansAtDestination(mode) ? null : prev.startAt,
             tripEnd: plansAtDestination(mode) ? 'origin' : 'destination',
           }))
           setError('')
         }}>
-          <option value="unspecified">Chưa chọn · Lập lịch tại điểm đến</option>
+          <option value="">Chưa trả lời</option>
+          <option value="unspecified">Bỏ qua · Lập lịch tại điểm đến</option>
           {Object.entries(intercityModeName).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
         </select>
       </label>

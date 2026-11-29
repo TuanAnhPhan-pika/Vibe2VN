@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { CircleHelp, FileVideo, Link2, MapPin, Paperclip, Plus, Send, Settings2, Ticket, Upload, X, Compass, CalendarDays, Car, Wallet, Users, LoaderCircle, RefreshCw, Download, History } from 'lucide-react'
-import type { Draft, Message, Plan, Preferences as PreferenceValues, Providers, ChatField, ReplanAction } from '../types'
+import { Bus, CircleHelp, FileVideo, Link2, MapPin, Paperclip, Plane, Plus, Send, Settings2, Ship, Ticket, TrainFront, Upload, X, Compass, CalendarDays, Car, Wallet, Users, LoaderCircle, RefreshCw, Download, History } from 'lucide-react'
+import type { Draft, IntercityMode, Message, Plan, Preferences as PreferenceValues, Providers, ChatField, ReplanAction } from '../types'
 import { api, ApiError } from '../api/client'
 import { emptyDraft, sampleDraft, ready, nextDraftField, intercityModeName, plansAtDestination, usesIntercityTransport, modeName, transportName, date, money, km, maxRoadKm } from '../state'
 import { Preferences } from '../components/Preferences'
@@ -11,6 +11,7 @@ import { Results } from './Results'
 import { useTripDistance } from '../useTripDistance'
 
 type SocialPlatform = 'YouTube' | 'TikTok' | 'Instagram' | 'Facebook' | 'MP4/Video'
+const intercityIcons = { flight: Plane, train: TrainFront, bus: Bus, ferry: Ship, self_drive: Car }
 
 function detectVideoPlatform(rawUrl: string): { platform: SocialPlatform; badgeClass: string; host: string; note: string } | null {
   if (!rawUrl) return null
@@ -183,7 +184,7 @@ export default function TripWizard() {
   const retryAction = useRef<(() => void) | null>(null)
   const lastPlan = versions.at(-1)
   const activePlan = viewVersion ?? lastPlan
-  const localPlan = plansAtDestination(draft.intercityMode)
+  const localPlan = draft.intercityMode === null || plansAtDestination(draft.intercityMode)
   const youtubeAvailable = status?.providers.some(provider => provider.provider === 'youtube' && provider.status === 'available')
   const sourcePlatform = detectVideoPlatform(sourceLink)
   const linkPreviewPlatform = detectVideoPlatform(linkInput.trim())
@@ -206,7 +207,8 @@ export default function TripWizard() {
   const sourceLabel = statusError ? 'Chưa kết nối backend' : !status ? 'Đang kiểm tra kết nối' : status.demo ? 'Chế độ mẫu · MOCK' : 'Nguồn API · xem trạng thái'
   const conflicts = placeConflicts(error)
   const routeRange = useTripDistance(draft, field === 'maxOneWayKm' && !modal)
-  const visibleSuggestions = field === 'maxOneWayKm' ? routeRange.suggestions.map(value => value + ' km') : suggestions
+  const visibleSuggestions = field === 'intercityMode' ? []
+    : field === 'maxOneWayKm' ? routeRange.suggestions.map(value => value + ' km') : suggestions
 
   function add(role: Message['role'], text: string, plan?: Plan) {
     setMessages(prev => [...prev, { id: crypto.randomUUID(), role, text, plan }])
@@ -274,7 +276,8 @@ export default function TripWizard() {
       const reply = await api.chat(text.trim(), draft, currentField, !!lastPlan && (currentField === null || completeDraft !== null), signal, history, planSummary)
       setDraft(reply.draft); setField(reply.nextField); setSuggestions(reply.suggestions)
       const questionChanged = reply.nextField !== field || plansAtDestination(reply.draft.intercityMode) !== localPlan
-      if (!reply.readyToPlan && (!fieldOverride || questionChanged)) add('assistant', reply.reply)
+      const showQuestionInChat = reply.nextField !== 'intercityMode' || field === 'intercityMode'
+      if (!reply.readyToPlan && showQuestionInChat && (!fieldOverride || questionChanged)) add('assistant', reply.reply)
       if (reply.replanAction && lastPlan) acceptPlan(await api.replan(lastPlan, reply.replanAction, signal))
     }, 'Đang đọc mong muốn của bạn…', () => send(text, false, fieldOverride))
   }
@@ -284,7 +287,7 @@ export default function TripWizard() {
       options.open = false
       options.querySelector('summary')?.focus()
     }
-    send(label, false, 'intercityMode')
+    send(label, field === 'intercityMode', 'intercityMode')
   }
   function useSample() {
     const sample = sampleDraft(); setDraft(sample); setField(null); setVideo(null); setSourceLink('')
@@ -336,6 +339,7 @@ export default function TripWizard() {
   }
   const facts = [
     { icon: MapPin, label: 'Xuất phát', value: draft.origin }, { icon: Compass, label: 'Điểm đến', value: draft.region },
+    { icon: Car, label: 'Chặng đến', value: draft.intercityMode === 'unspecified' ? 'Đã bỏ qua' : draft.intercityMode ? intercityModeName[draft.intercityMode] : null },
     { icon: CalendarDays, label: localPlan ? 'Bắt đầu tham quan' : 'Khởi hành', value: draft.startAt ? date(draft.startAt) + ' · ' + new Date(draft.startAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' }) : null },
     { icon: Car, label: localPlan ? 'Đi tham quan' : 'Phương tiện', value: draft.travelMode ? modeName[draft.travelMode] : null },
     { icon: Wallet, label: 'Ngân sách cả nhóm', value: draft.budgetVnd ? money(draft.budgetVnd) : null },
@@ -405,6 +409,18 @@ export default function TripWizard() {
     if (canReplan) replan({ action: 'update_preferences', preferences: completeDraft })
     else generate(completeDraft)
   }
+  const intercityChoices = <div className="suggestions intercity-choices" role="group" aria-label="Phương tiện chặng đến">
+    {(Object.keys(intercityModeName) as IntercityMode[]).map(mode => {
+      const label = intercityModeName[mode]
+      const Icon = intercityIcons[mode]
+      return <button type="button" key={mode} aria-pressed={draft.intercityMode === mode} disabled={busy}
+        onClick={e => chooseIntercityMode(label, e.currentTarget)}>
+        <Icon size={16} aria-hidden="true" />{label}
+      </button>
+    })}
+  </div>
+  const skipIntercity = <button type="button" className="text-button intercity-skip" disabled={busy}
+    onClick={e => chooseIntercityMode('Bỏ qua', e.currentTarget)}>Bỏ qua</button>
   return <div className={`layla-shell${lastPlan ? ' has-plan' : ''} mobile-${mobileView}`}>
     {!booted && <StartupSplash onReady={providers => {
       if (providers) { setStatus(providers); setStatusError(false) }
@@ -506,18 +522,22 @@ export default function TripWizard() {
           </div>
         </div>)}
         {!lastPlan && draft.origin && draft.region && <>
-          <details className="intercity-options">
-            <summary>{usesIntercityTransport(draft.intercityMode) ? 'Đổi phương tiện chặng đến'
-              : draft.intercityMode === 'self_drive' ? 'Chặng đến · Tự lái / đi phượt' : 'Phương tiện chặng đến (tùy chọn)'}</summary>
-            <div className="suggestions intercity-choices">
-              {Object.entries(intercityModeName).map(([mode, label]) => <button type="button" key={mode}
-                aria-pressed={draft.intercityMode === mode} disabled={busy} onClick={e => chooseIntercityMode(label, e.currentTarget)}>
-                {label}
-              </button>)}
-              {draft.intercityMode && draft.intercityMode !== 'unspecified' &&
-                <button type="button" disabled={busy} onClick={e => chooseIntercityMode('Chưa chọn', e.currentTarget)}>Bỏ lựa chọn</button>}
+          {field === 'intercityMode' ? <section className="intercity-options intercity-question" aria-labelledby="intercity-question-title">
+            <div className="intercity-question-heading">
+              <span className="intercity-question-icon"><MapPin size={18} aria-hidden="true" /></span>
+              <div>
+                <h3 id="intercity-question-title">Bạn sẽ đến {draft.region} bằng phương tiện gì?</h3>
+                <p>{draft.origin} → {draft.region}</p>
+              </div>
             </div>
-          </details>
+            {intercityChoices}
+            {skipIntercity}
+          </section> : <details className="intercity-options">
+            <summary>Chặng đến · {draft.intercityMode && draft.intercityMode !== 'unspecified'
+              ? intercityModeName[draft.intercityMode] : 'Đã bỏ qua'}</summary>
+            {intercityChoices}
+            {draft.intercityMode !== 'unspecified' && skipIntercity}
+          </details>}
           {usesIntercityTransport(draft.intercityMode) &&
             <button type="button" className="layla-book-btn intercity-open-tickets" disabled={busy} onClick={() => setModal('tickets')}>
               <Ticket size={15} />Xem gợi ý vé

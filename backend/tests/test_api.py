@@ -58,8 +58,10 @@ def test_chat_confirms_intercity_mode_and_local_start_time():
         return data
 
     route = reply("Phú Quốc", "region")
-    assert route["nextField"] == "startAt"
-    assert draft["intercityMode"] == "unspecified"
+    assert route["nextField"] == "intercityMode"
+    assert route["readyToPlan"] is False
+    assert "Bỏ qua" in route["suggestions"]
+    assert draft["intercityMode"] is None
     flight = reply("Máy bay", "intercityMode")
     assert flight["nextField"] == "startAt"
     assert "bắt đầu tham quan" in flight["reply"]
@@ -85,11 +87,34 @@ def test_chat_confirms_intercity_mode_and_local_start_time():
 
     explicit = client.post("/api/chat", json={
         "message": "Phú Quốc bằng máy bay", "field": "region",
-        "draft": {"origin": "TP.HCM", "intercityMode": "unspecified"},
+        "draft": {"origin": "TP.HCM", "intercityMode": None},
     }).json()
     assert explicit["draft"]["region"] == "Phú Quốc"
     assert explicit["draft"]["intercityMode"] == "flight"
     assert explicit["nextField"] == "startAt"
+
+
+def test_intercity_answer_can_be_skipped_to_unlock_trip():
+    route = client.post("/api/chat", json={
+        "message": "Vũng Tàu", "field": "region",
+        "draft": {
+            "origin": "TP.HCM", "intercityMode": None, "startAt": "2026-11-23T13:30:00+07:00",
+            "travelMode": "TWO_WHEELER", "days": 1, "budgetVnd": 2000000, "travelers": 2,
+        },
+    }).json()
+    assert route["nextField"] == "intercityMode" and not route["readyToPlan"]
+    skipped = client.post("/api/chat", json={
+        "message": "Bỏ qua", "field": route["nextField"], "draft": route["draft"],
+    }).json()
+    assert skipped["draft"]["intercityMode"] == "unspecified"
+    assert skipped["draft"]["startAt"].endswith("T13:30:00+07:00")
+    assert skipped["nextField"] is None and skipped["readyToPlan"]
+    self_drive = client.post("/api/chat", json={
+        "message": "Đi ô tô", "field": route["nextField"], "draft": route["draft"],
+    }).json()
+    assert self_drive["draft"]["intercityMode"] == "self_drive"
+    assert self_drive["draft"]["travelMode"] == "DRIVE"
+    assert self_drive["nextField"] == "startAt"
 
 
 @pytest.mark.parametrize("intercity_mode", ["bus", "unspecified"])

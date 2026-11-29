@@ -551,11 +551,6 @@ class ChatDraft(Schema):
     dayEndHour: int = Field(default=22, ge=12, le=26)
     vibeMode: VibeMode = "balanced"
 
-    @field_validator("intercityMode", mode="before")
-    @classmethod
-    def default_unselected_mode(cls, value):
-        return "unspecified" if value is None else value
-
     @field_validator("dietaryConstraints", "accessibilityNotes")
     @classmethod
     def sanitize_draft_short_notes(cls, value):

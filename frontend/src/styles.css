@@ -73,8 +73,27 @@
   font-size: 14px;
 }
 .intercity-options .suggestions.intercity-choices { flex-wrap: wrap; overflow: visible; margin: 0 0 12px; }
-.layla-chat-pane .suggestions.intercity-choices button { min-height: 44px; font-size: 14px; }
+.layla-chat-pane .suggestions.intercity-choices button { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; font-size: 14px; }
 .layla-chat-pane .intercity-choices button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.intercity-question {
+  padding: 14px 16px 8px;
+  border-color: #B7DAD2;
+  border-left: 4px solid #0D5E58;
+  background: #F2F8F6;
+}
+.intercity-question-heading { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+.intercity-question-icon {
+  display: grid;
+  min-width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 8px;
+  background: #DCEDE8;
+  color: #0D5E58;
+}
+.intercity-question-heading h3 { color: #134A44; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.intercity-question-heading p { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.intercity-options .intercity-skip { min-height: 44px; margin: -5px 0 0; color: #0D5E58; }
 .intercity-open-tickets { margin-bottom: 12px; }
 
 .trip-map { min-width: 0; }

@@ -178,7 +178,7 @@ def _build_prompt(request: ChatRequest) -> str:
         "Chú ý: 'củ'/'tr'/'triệu' -> VND (vd 5 củ = 5000000); 'cuối tuần'/'ngày mai'/'30-11' -> ISO +07:00; "
         "'tự túc' -> self, 'thuê xe' -> rental, 'đặt xe' -> booked; "
         "intercityMode là cách đến điểm đến (máy bay=flight, tàu hỏa=train, xe khách=bus, tàu cao tốc/phà=ferry, tự lái=self_drive). Chỉ điền khi người dùng nói rõ. "
-        "travelMode và transportMethod dành cho di chuyển tại điểm đến. Với unspecified/flight/train/bus/ferry, startAt là giờ bắt đầu tham quan sau khi đến nơi; không lấy giờ khởi hành hoặc giờ vé làm startAt. "
+        "travelMode và transportMethod dành cho di chuyển tại điểm đến. Nếu intercityMode chưa có hoặc là unspecified/flight/train/bus/ferry, startAt là giờ bắt đầu tham quan sau khi đến nơi; không lấy giờ khởi hành hoặc giờ vé làm startAt. "
         "tách người lớn/trẻ em/người già vào partyComposition (có người già -> pace='relaxed'); "
         "không thịt heo/Halal -> dietaryConstraints=['no_pork','halal'], dị ứng hải sản -> 'no_seafood'; "
         "'không chơi tối' -> activeSessions=['morning','afternoon'], 'không chơi sáng' -> ['afternoon','evening']; "
@@ -318,7 +318,8 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
         val = patch.get(key)
         if val is not None and val != "":
             data[key] = val
-    if plans_at_destination(base_draft.intercityMode) != plans_at_destination(data["intercityMode"]):
+    previous_local_plan = base_draft.intercityMode is None or plans_at_destination(base_draft.intercityMode)
+    if data["intercityMode"] is not None and previous_local_plan != plans_at_destination(data["intercityMode"]):
         data["startAt"] = patch.get("startAt")
         data["maxOneWayKm"] = None
         data["tripEnd"] = "origin" if plans_at_destination(data["intercityMode"]) else "destination"
@@ -551,7 +552,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
             "reply": reply_text,
             "draft": draft.model_dump(),
             "nextField": nxt,
-            "suggestions": list(dict.fromkeys(merged_sugg))[:5],
+            "suggestions": list(dict.fromkeys(merged_sugg))[:6 if nxt == "intercityMode" else 5],
             "readyToPlan": False,
         }
 
