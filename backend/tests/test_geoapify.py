@@ -113,8 +113,8 @@ def test_different_videos_produce_distinct_queries_and_rank_matching_specialty()
     dna_lau = demo_dna().model_copy(update={
         "activities": [VideoActivity(name="Ăn lẩu cá đuối", startSeconds=0, endSeconds=15, features=["nồi lẩu nóng"], tags=["food"])]
     })
-    assert activity_phrases(dna_khọt) == ["banh khot"]
-    assert activity_phrases(dna_lau) == ["lau ca duoi"]
+    assert activity_phrases(dna_khọt) == ["bánh khọt"]
+    assert activity_phrases(dna_lau) == ["lẩu cá đuối"]
 
     khọt = normalize_place({"place_id": "khot", "lat": 10.34, "lon": 107.07, "name": "Bánh Khọt Cô Ba", "categories": ["catering.restaurant"]}, prefs)
     lau = normalize_place({"place_id": "lau", "lat": 10.34, "lon": 107.07, "name": "Lẩu Cá Đuối Hoàng Minh", "categories": ["catering.restaurant"]}, prefs)

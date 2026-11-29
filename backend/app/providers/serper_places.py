@@ -19,6 +19,21 @@ PLACES_SOURCE = "serper_maps_places"
 PRICE_SOURCE = "serper_maps_price"
 
 WISH_ACTIVITY_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\b(?:cocktail|lounge|pub|beer\s*club|bar\s*chill|di\s*bar|quan\s*bar|bar|dem\s*muon|chill\s*dem)\b", "cocktail bar pub lounge chill"),
+    (r"\b(?:san\s*may)\b", "đồi săn mây"),
+    (r"\b(?:bida|billiards?|bi[\s-]?a)\b", "quán bida billiards"),
+    (r"\b(?:karaoke)\b", "quán karaoke"),
+    (r"\b(?:pickleball)\b", "sân pickleball"),
+    (r"\b(?:cau\s*long|badminton)\b", "sân cầu lông"),
+    (r"\b(?:spa|massage|onsen|tam\s*bun|suoi\s*khoang)\b", "spa massage thư giãn"),
+    (r"\b(?:workshop|lam\s*gom|ve\s*tranh|thu\s*cong)\b", "workshop làm gốm thủ công"),
+    (r"\b(?:board\s*game|escape\s*room)\b", "quán board game"),
+    (r"\b(?:cam\s*trai|glamping|camping)\b", "khu cắm trại glamping"),
+    (r"\b(?:cau\s*ca|cau\s*muc)\b", "dịch vụ câu cá câu mực"),
+    (r"\b(?:nong\s*trai|farm|vuon\s*thu|hai\s*dau)\b", "nông trại tham quan check in"),
+    (r"\b(?:vuon\s*hoa|cong\s*vien\s*hoa)\b", "vườn hoa tham quan"),
+    (r"\b(?:cong\s*vien|thao\s*cam\s*vien)\b", "công viên tham quan"),
+    (r"\b(?:leo\s*nui|trekking|hiking)\b", "địa điểm leo núi trekking"),
     (r"\bzipline\b", "zipline"),
     (r"\b(?:go[\s-]?kart|kart|dua xe)\b", "đua xe go kart"),
     (r"\b(?:cano|ca no|moto nuoc|jet[\s-]?ski)\b", "cano mô tô nước"),
@@ -31,13 +46,17 @@ WISH_ACTIVITY_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\b(?:cong vien nuoc|water park)\b", "công viên nước"),
     (r"\b(?:cap treo|cable car)\b", "cáp treo"),
     (r"\b(?:cam giac manh|khu vui choi|cong vien giai tri|theme park)\b", "khu vui chơi giải trí"),
-    (r"\b(?:ban cung|leo nui|bowling)\b", "khu vui chơi thể thao"),
+    (r"\b(?:ban cung|bowling)\b", "khu vui chơi thể thao"),
 )
 
 _FOOD_TOKENS = ("nha hang", "quan an", "hai san", "dac san", "an uong", "am thuc", "an toi", "an trua", "an sang")
 _CAFE_TOKENS = ("ca phe", "cafe", "coffee", "tra sua", "bakery", "hoang hon")
-_EXPLORE_TOKENS = ("bien", "tham quan", "du lich", "cong vien", "thien nhien", "hai dang", "khu vui choi", "zipline", "kart", "cano", "patin", "du luon", "ngua", "cap treo", "lan bien", "kayak", "sup")
-_NIGHT_TOKENS = ("cho dem", "pho di bo", "bar", "pub", "acoustic", "buoi toi", "ban dem", "an toi")
+_EXPLORE_TOKENS = (
+    "bien", "tham quan", "du lich", "cong vien", "thien nhien", "hai dang", "khu vui choi",
+    "zipline", "kart", "cano", "patin", "du luon", "ngua", "cap treo", "lan bien", "kayak", "sup",
+    "nong trai", "farm", "vuon hoa", "leo nui", "trekking", "san may", "cam trai", "glamping",
+)
+_NIGHT_TOKENS = ("cho dem", "pho di bo", "bar", "pub", "lounge", "cocktail", "acoustic", "buoi toi", "ban dem", "an toi")
 
 
 def _normalize_place_row(item: dict) -> dict:
@@ -109,69 +128,111 @@ class SerperPlaces(SerpApiPlaces):
     def _build_discover_queries(self, dna, tags: list[str], prefs: Preferences, query_limit: int) -> list[str]:
         from app.services.place_pool import SEARCH_TERMS, activity_phrases, archetype_queries
 
+        self.overflow_warning: str | None = None
         wishes_norm = plain(prefs.wishes or "")
         sessions = set(prefs.activeSessions or ["morning", "afternoon", "evening"])
         wants_evening = prefs.dayEndHour >= 20 and "evening" in sessions
-        base_limit = 5 if wants_evening else 4
+        cafe_hopping_mode = any(k in wishes_norm for k in ("cafe hopping", "ca phe hopping", "quan cafe lien tiep"))
         extra_queries = 0 if prefs.days <= 2 else (1 if prefs.days == 3 else 2)
-        effective_limit = min(query_limit + extra_queries, base_limit + extra_queries)
+        base_limit = (5 if wants_evening else 4) + extra_queries
+        max_ceiling = 7 + extra_queries
+        tag_set = set(tags)
+        wants_cafe = "cafe" in tag_set or any(k in wishes_norm for k in ("ca phe", "cafe", "coffee", "hoang hon"))
 
         queries: list[str] = []
 
-        def add(term: str | None) -> None:
+        def matches_tokens(term: str, tokens: tuple[str, ...]) -> bool:
+            norm = plain(term)
+            return any(tok in norm for tok in tokens)
+
+        def has_bucket(tokens: tuple[str, ...]) -> bool:
+            return any(matches_tokens(q, tokens) for q in queries)
+
+        def add(term: str | None, *, allow_dup_cafe: bool = False) -> bool:
             if not term:
-                return
+                return False
             cleaned = term.strip()
             if not cleaned:
-                return
+                return False
             norm = plain(cleaned)
             if any(plain(q) == norm for q in queries):
-                return
+                return False
+            if not allow_dup_cafe and not cafe_hopping_mode and matches_tokens(cleaned, _CAFE_TOKENS) and has_bucket(_CAFE_TOKENS):
+                return False
             queries.append(cleaned)
+            return True
 
-        # Priority 1: Explicit adventure/activity wishes (zipline, go-kart, cano, patin, dù lượn, đua ngựa, ...)
+        # Priority 1: Explicit activity wishes (bar chill, bida, zipline, farm, leo núi, săn mây, ...)
+        matched_wishes: list[str] = []
+        seen_wish_norm: set[str] = set()
         for pattern, term in WISH_ACTIVITY_PATTERNS:
             if re.search(pattern, wishes_norm):
-                add(term)
-                if len(queries) >= 2:
-                    break
+                norm_t = plain(term)
+                if norm_t not in seen_wish_norm:
+                    matched_wishes.append(term)
+                    seen_wish_norm.add(norm_t)
 
-        # Priority 2: Specific activities extracted from video ExperienceDNA
-        for phrase in activity_phrases(dna, limit=2):
-            if len(queries) >= 2:
+        # Calculate reserved core slots (Food is ALWAYS mandatory = 1 slot)
+        wishes_cover_explore = any(matches_tokens(w, _EXPLORE_TOKENS) for w in matched_wishes)
+        wishes_cover_night = any(matches_tokens(w, _NIGHT_TOKENS) for w in matched_wishes)
+        wishes_cover_cafe = any(matches_tokens(w, _CAFE_TOKENS) for w in matched_wishes)
+        reserved_core = (
+            1  # food (mandatory)
+            + (0 if wishes_cover_explore else 1)
+            + (1 if (wants_evening and not wishes_cover_night) else 0)
+            + (1 if (wants_cafe and not wishes_cover_cafe) else 0)
+        )
+        max_wish_slots = max(2, min(4 + extra_queries, max_ceiling - reserved_core))
+        if len(matched_wishes) > max_wish_slots:
+            self.overflow_warning = (
+                f"Bạn yêu cầu khá nhiều hoạt động đặc thù ({len(matched_wishes)} nhóm) nên không thể xếp hết trong {prefs.days} ngày. "
+                "Hệ thống đã ưu tiên các hoạt động chính trước — bạn có thể giảm bớt hoạt động hoặc tăng số ngày nếu muốn đi trọn vẹn hơn."
+            )
+
+        selected_wishes = matched_wishes[:max_wish_slots]
+        for term in selected_wishes:
+            add(term)
+
+        effective_limit = min(max_ceiling, max(base_limit, len(queries) + reserved_core))
+        if query_limit and query_limit < base_limit:
+            effective_limit = min(effective_limit, max(query_limit + extra_queries, len(queries) + reserved_core))
+
+        # Priority 2: Specific activities extracted from chat/video ExperienceDNA (if slots allow before core)
+        dna_pre_cap = min(max(2, len(selected_wishes) + 1), max(0, effective_limit - reserved_core))
+        for phrase in activity_phrases(dna, limit=4):
+            if len(queries) >= dna_pre_cap:
                 break
             add(phrase)
         for query in archetype_queries(dna, limit=2):
-            if len(queries) >= 2:
+            if len(queries) >= dna_pre_cap:
                 break
+            if plain(query) == "khong khi dem":
+                continue
             add(query)
 
-        # Priority 3: Balanced core buckets so no single category crowds out the Top-N shortlist
-        def has_bucket(tokens: tuple[str, ...]) -> bool:
-            return any(any(tok in plain(q) for tok in tokens) for q in queries)
-
-        tag_set = set(tags)
-        if len(queries) < effective_limit and not has_bucket(_EXPLORE_TOKENS):
-            if ({"sea", "beach"} & tag_set) or "bien" in wishes_norm:
-                add("bãi biển đẹp")
-            else:
-                add("điểm du lịch tham quan nổi tiếng")
-
+        # Priority 3: Balanced core buckets (Food ALWAYS guaranteed, plus Explore, Cafe, Night)
         if len(queries) < effective_limit and not has_bucket(_FOOD_TOKENS):
             if "seafood" in tag_set or "hai san" in wishes_norm:
                 add("nhà hàng hải sản ngon")
             else:
                 add("quán ăn đặc sản ngon")
 
-        if len(queries) < effective_limit and not has_bucket(_CAFE_TOKENS):
-            if "cafe" in tag_set or any(k in wishes_norm for k in ("ca phe", "cafe", "coffee", "hoang hon")):
-                add("quán cà phê ngắm hoàng hôn" if "hoang hon" in wishes_norm else "quán cà phê view đẹp")
+        if len(queries) < effective_limit and not has_bucket(_EXPLORE_TOKENS):
+            if ({"sea", "beach"} & tag_set) or "bien" in wishes_norm:
+                add("bãi biển đẹp")
+            else:
+                add("điểm du lịch tham quan nổi tiếng")
+
+        if len(queries) < effective_limit and wants_cafe and not has_bucket(_CAFE_TOKENS):
+            add("quán cà phê ngắm hoàng hôn" if "hoang hon" in wishes_norm else "quán cà phê view đẹp")
 
         if wants_evening and len(queries) < effective_limit and not has_bucket(_NIGHT_TOKENS):
             add("chợ đêm phố đi bộ ăn tối")
+        elif wants_evening and len(queries) < effective_limit and not any("cho dem" in plain(q) for q in queries):
+            # If user asked for bar chill, also add night market when evening slots allow
+            add("chợ đêm phố đi bộ")
 
-        # Fill any remaining slot from uncovered DNA activities first (especially for 3-5 day trips),
-        # then tags or general sightseeing.
+        # Priority 4: Fill any remaining slot from uncovered DNA activities, sightseeing/food tags (no duplicate cafe!)
         for phrase in activity_phrases(dna, limit=6):
             if len(queries) >= effective_limit:
                 break
@@ -179,10 +240,17 @@ class SerperPlaces(SerpApiPlaces):
         for tag in tags:
             if len(queries) >= effective_limit:
                 break
-            add(SEARCH_TERMS.get(tag))
-        for fallback in ("điểm du lịch nổi tiếng", "quán ăn ngon", "quán cà phê view đẹp"):
+            term = SEARCH_TERMS.get(tag)
+            if not term:
+                continue
+            if matches_tokens(term, _FOOD_TOKENS) and has_bucket(_FOOD_TOKENS):
+                continue
+            add(term)
+        for fallback in ("điểm du lịch nổi tiếng", "địa điểm tham quan thiên nhiên", "quán ăn ngon"):
             if len(queries) >= effective_limit:
                 break
+            if matches_tokens(fallback, _FOOD_TOKENS) and has_bucket(_FOOD_TOKENS):
+                continue
             add(fallback)
         return queries[:effective_limit]
 

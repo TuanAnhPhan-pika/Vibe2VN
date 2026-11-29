@@ -27,11 +27,15 @@ def experience_tags(dna, soft_tags):
 
 
 GENERIC_ACTIVITY_PREFIX = re.compile(
-    r"^(?:thuong thuc|trai nghiem|kham pha|tham quan|di dao|check in|uong|an|di|ghe|mua|choi|lai|tam|ngam|chup)\s+",
+    r"^(?:thưởng thức|thuong thuc|trải nghiệm|trai nghiem|khám phá|kham pha|tham quan|đi dạo|di dao|"
+    r"check[\s-]?in|uống|uong|ăn|an|đi|di|ghé|ghe|mua|chơi|choi|đánh|danh|lái|lai|tắm|tam|ngắm|ngam|"
+    r"chụp|chup|làm|lam|thuê|thue)\s+",
     re.IGNORECASE,
 )
 GENERIC_ACTIVITY_SUFFIX = re.compile(
-    r"\s+(?:tai|o|tren|cung|ve lai|ra dao|ben bo|ngam)\b.*$",
+    r"\s+(?:tại|tai|ở|o|trên|tren|cùng|cung|với|voi|về lại|ve lai|ra đảo|ra dao|bên bờ|ben bo|ngắm|ngam|"
+    r"buổi sáng|buoi sang|buổi trưa|buoi trua|buổi chiều|buoi chieu|buổi tối|buoi toi|ban đêm|ban dem|"
+    r"đêm muộn|dem muon|giải trí|giai tri|thư giãn|thu gian)\b.*$",
     re.IGNORECASE,
 )
 GENERIC_ACTIVITY_PHRASES = {
@@ -49,15 +53,27 @@ def archetype_queries(dna, *, limit: int = 4) -> list[str]:
 def activity_phrases(dna, *, limit: int = 4) -> list[str]:
     if dna is None or not getattr(dna, "activities", None):
         return []
-    phrases = []
+    phrases: list[str] = []
+    seen_norm: set[str] = set()
     for activity in dna.activities:
         if activity_kind(activity) == "transit":
             continue
-        cleaned = GENERIC_ACTIVITY_PREFIX.sub("", plain(activity.name)).strip(" ,.-")
+        cleaned = " ".join((activity.name or "").strip().split())
+        # Strip up to two leading generic verbs while preserving Vietnamese diacritics
+        for _ in range(2):
+            next_cleaned = GENERIC_ACTIVITY_PREFIX.sub("", cleaned).strip(" ,.-")
+            if next_cleaned == cleaned:
+                break
+            cleaned = next_cleaned
         cleaned = GENERIC_ACTIVITY_SUFFIX.sub("", cleaned).strip(" ,.-")
         words = cleaned.split()
-        if 1 <= len(words) <= 4 and len(cleaned) >= 3 and cleaned not in GENERIC_ACTIVITY_PHRASES and cleaned not in phrases:
+        if 5 <= len(words) <= 6:
+            cleaned = " ".join(words[:4])
+            words = cleaned.split()
+        norm = plain(cleaned)
+        if 1 <= len(words) <= 4 and len(norm) >= 3 and norm not in GENERIC_ACTIVITY_PHRASES and norm not in seen_norm:
             phrases.append(cleaned)
+            seen_norm.add(norm)
         if len(phrases) >= limit:
             break
     return phrases
@@ -132,7 +148,15 @@ class PlaceDataPool:
 
     @property
     def evidence_warnings(self):
-        return [warning for warning in (self.foody_warning, self.serpapi.warning) if warning]
+        return [
+            warning
+            for warning in (
+                self.foody_warning,
+                self.serpapi.warning,
+                getattr(self.serpapi, "overflow_warning", None),
+            )
+            if warning
+        ]
 
     async def search(self, query, prefs, location):
         if self.settings.demo_provider:

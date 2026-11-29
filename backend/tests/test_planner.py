@@ -882,3 +882,113 @@ async def test_ai_matching_batches_more_than_20_places_in_parallel(monkeypatch):
         assert all(p.aiMatchReason == "Hợp gu" for p in matched)
     finally:
         await http.close()
+
+
+def test_serper_query_builder_handles_bar_chill_bida_dedups_cafe_and_overflow_warning():
+    from app.providers.serper_places import SerperPlaces
+    from app.schemas import ExperienceDNA, Preferences
+    from app.timezones import VN
+
+    serper = SerperPlaces(http=None)  # type: ignore[arg-type]
+    dna = ExperienceDNA(scenes=["đồi thông"], mood=["chill"], activityTags=["cafe", "food", "nature"], aestheticTags=[], unknowns=[], confidence=0.9)
+
+    # Case 1: 3-day Đà Lạt with cafe săn mây + bar chill -> includes bar, no duplicate cafe, ceiling <= 8
+    prefs_dl = Preferences(
+        origin="TP.HCM", region="Đà Lạt", days=3, startAt=datetime(2026, 11, 30, 7, 0, tzinfo=VN),
+        dayEndHour=24, maxOneWayKm=400, budgetVnd=3_000_000, travelers=2, travelMode="TWO_WHEELER",
+        tripEnd="destination", wishes="thích cà phê săn mây và bar chill đêm muộn", useDemoVideo=False,
+    )
+    q_dl = serper._build_discover_queries(dna, ["cafe", "food", "nature"], prefs_dl, query_limit=5)
+    assert any("cocktail bar" in q.lower() for q in q_dl)
+    assert sum(1 for q in q_dl if "cà phê" in q.lower() or "cafe" in q.lower()) <= 1
+    assert any("quán ăn" in q.lower() or "hải sản" in q.lower() for q in q_dl)
+    assert len(q_dl) <= 8
+    assert serper.overflow_warning is None
+
+    # Case 2: 2-day trip with 4 explicit activities -> all 4 + mandatory food within ceiling 7
+    prefs_4 = Preferences(
+        origin="Đà Lạt", region="Đà Lạt", days=2, startAt=datetime(2026, 11, 30, 7, 0, tzinfo=VN),
+        dayEndHour=22, maxOneWayKm=50, budgetVnd=3_000_000, travelers=2, travelMode="TWO_WHEELER",
+        tripEnd="destination", wishes="muốn leo núi, công viên, đánh bida và vườn hoa", useDemoVideo=False,
+    )
+    q_4 = serper._build_discover_queries(dna, ["food"], prefs_4, query_limit=5)
+    joined_4 = " | ".join(q_4).lower()
+    assert "bida" in joined_4 and "leo núi" in joined_4 and "vườn hoa" in joined_4 and "công viên" in joined_4
+    assert "quán ăn" in joined_4
+    assert len(q_4) <= 7
+    assert serper.overflow_warning is None
+
+    # Case 3: 2-day trip with 7 explicit activities -> respects ceiling 7, keeps food, emits overflow warning
+    prefs_many = prefs_4.model_copy(
+        update={"wishes": "muốn leo núi, công viên, đánh bida, vườn hoa, karaoke, zipline, spa massage"}
+    )
+    q_many = serper._build_discover_queries(dna, ["food"], prefs_many, query_limit=5)
+    assert len(q_many) <= 7
+    assert any("quán ăn" in q.lower() for q in q_many)
+    assert serper.overflow_warning is not None and "giảm bớt" in serper.overflow_warning
+
+
+@pytest.mark.asyncio
+async def test_planner_blocks_bbq_before_11am_boosts_sightseeing_and_schedules_late_bar():
+    from app.domain.planner import schedule
+    from app.schemas import Location, OpenWindow, Place, Preferences, RouteLeg
+    from app.timezones import VN
+
+    origin_id = "origin:dl"
+    dest_id = "dest:dl"
+    start = datetime(2026, 11, 30, 8, 0, tzinfo=VN)
+    all_day = [OpenWindow(start=datetime(2026, 11, 30, 7, 0, tzinfo=VN), end=datetime(2026, 11, 30, 23, 30, tzinfo=VN))]
+    bar_open = [OpenWindow(start=datetime(2026, 11, 30, 18, 0, tzinfo=VN), end=datetime(2026, 11, 30, 23, 59, tzinfo=VN))]
+
+    def mk(pid, name, cat, tags, lat, wins, *, dur=75, score=80.0, role=None, slot="any"):
+        return Place(
+            canonicalId=pid, name=name, category=cat, location=Location(lat=lat, lng=108.44),
+            address="Đà Lạt", tags=tags, rating=4.6, ratingCount=300, openWindows=wins,
+            visitDurationMinutes=dur, score=score, mealRole=role, preferredTimeSlot=slot,
+            dataStatus="live", sources=[],
+        )
+
+    bbq = mk("g:bbq", "Tiệm Nướng Trên Mây", "catering.restaurant", ["food", "restaurant"], 11.94, all_day, score=92, role="all_meals")
+    lunch2 = mk("g:lunch2", "Quán Cơm Linh", "catering.restaurant", ["food", "restaurant"], 11.945, all_day, score=88, role="lunch")
+    dinner = mk("g:dinner", "Lẩu Gà Lá É Tao Ngộ", "catering.restaurant", ["food", "restaurant"], 11.95, all_day, score=86, role="dinner")
+    cafe1 = mk("g:cafe1", "Cà Phê Túi Mơ To", "catering.cafe", ["cafe"], 11.955, all_day, dur=60, score=89)
+    farm = mk("g:farm", "Nông Trại Cún Puppy Farm", "tourism.attraction", ["nature", "attraction"], 11.96, all_day, dur=90, score=76)
+    bar = mk("g:bar", "Léon Cocktail Bar Chill", "catering.bar", ["bar", "nightlife"], 11.965, bar_open, dur=90, score=85, role="none", slot="night")
+
+    places = [bbq, lunch2, dinner, cafe1, farm, bar]
+    ids = [origin_id, dest_id, *(p.canonicalId for p in places)]
+
+    def make_leg(a, b, dep):
+        return RouteLeg(
+            fromPlaceId=a, toPlaceId=b, mode="TWO_WHEELER", departureTime=dep,
+            distanceMeters=3000, durationSeconds=600, routeStatus="OK", source="test",
+        )
+
+    matrix = {(a, b): make_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return make_leg(a, b, dep)
+
+    prefs = Preferences(
+        origin="Đà Lạt", region="Đà Lạt", days=1, startAt=start, dayEndHour=24,
+        maxOneWayKm=50, budgetVnd=3_000_000, travelers=2, travelMode="TWO_WHEELER",
+        tripEnd="destination", wishes="thích cà phê săn mây và bar chill đêm muộn", useDemoVideo=False,
+    )
+    days, _, _, _ = await schedule(places, prefs, set(), origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    stops = days[0].stops
+    by_id = {s.place.canonicalId: s for s in stops}
+    # BBQ must not be scheduled before 11:00
+    if "g:bbq" in by_id:
+        assert by_id["g:bbq"].arriveAt.hour >= 11
+    # Sightseeing farm must be included despite lower raw score than cafes/restaurants
+    assert "g:farm" in by_id
+    # No 2 meals in 10:30-14:30
+    lunch_meals = [
+        s for s in stops
+        if s.place.canonicalId in {"g:bbq", "g:lunch2", "g:dinner"}
+        and 10.5 <= (s.arriveAt.hour + s.arriveAt.minute / 60.0) <= 14.5
+    ]
+    assert len(lunch_meals) <= 1
+    # Late-night bar must be scheduled when dayEndHour=24
+    assert "g:bar" in by_id and by_id["g:bar"].arriveAt.hour >= 18

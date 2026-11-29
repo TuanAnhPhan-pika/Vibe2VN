@@ -284,24 +284,41 @@ function formatPlaceTitle(value: string): string {
 
 const GENERIC_REASON = 'Chưa có đủ dữ liệu để so khớp trải nghiệm.'
 
+const MORNING_ONLY_ACTIVITY_RE = /săn mây|san may|bình minh|binh minh|sáng sớm|sang som/i
+
 function suggestedActivityText(
   stop: Plan['days'][number]['stops'][number],
   activities: VideoActivity[],
   periodKey: string,
 ): string {
+  const arriveDate = new Date(stop.arriveAt)
+  const arriveHour = Number.isNaN(arriveDate.getTime()) ? 12 : arriveDate.getHours()
+  const combined = `${stop.place.category} ${(stop.place.experienceFeatures ?? []).join(' ')}`.toLowerCase()
+  const isCafe = /coffee|cafe|tea|bakery/.test(combined)
+
   if (stop.matchedActivityIndex != null && activities[stop.matchedActivityIndex]) {
-    return `Gợi ý cho hoạt động “${activities[stop.matchedActivityIndex].name}”`
+    const matchedName = activities[stop.matchedActivityIndex].name
+    if (!(arriveHour >= 11 && MORNING_ONLY_ACTIVITY_RE.test(matchedName))) {
+      return `Gợi ý cho hoạt động “${matchedName}”`
+    }
+    if (isCafe) {
+      return arriveHour >= 18
+        ? 'Gợi ý hoạt động: Cà phê chill buổi tối & thư giãn'
+        : 'Gợi ý hoạt động: Thưởng thức cà phê chiều, thư giãn & check-in'
+    }
   }
   const reason = stop.place.reasons[0]?.trim()
-  if (reason && reason !== GENERIC_REASON) {
+  if (reason && reason !== GENERIC_REASON && !(arriveHour >= 11 && MORNING_ONLY_ACTIVITY_RE.test(reason))) {
     const cleaned = reason.replace(/\s*\([^)]*[._][^)]*\)/g, '').trim()
     return `Gợi ý hoạt động: ${cleaned}`
   }
-  const combined = `${stop.place.category} ${(stop.place.experienceFeatures ?? []).join(' ')}`.toLowerCase()
-  if (/coffee|cafe|tea|bakery/.test(combined)) {
-    return periodKey === 'morning'
-      ? 'Gợi ý hoạt động: Cà phê sáng, săn mây & nghỉ chân'
-      : 'Gợi ý hoạt động: Thưởng thức cà phê, thư giãn & check-in'
+  if (isCafe) {
+    if (periodKey === 'morning' && arriveHour < 10) {
+      return 'Gợi ý hoạt động: Cà phê sáng, săn mây & nghỉ chân'
+    }
+    return arriveHour >= 18
+      ? 'Gợi ý hoạt động: Cà phê chill buổi tối & thư giãn'
+      : 'Gợi ý hoạt động: Thưởng thức cà phê chiều, thư giãn & check-in'
   }
   if (/bar|pub|club|nightlife|lounge|cocktail/.test(combined)) {
     return 'Gợi ý hoạt động: Chill bar đêm, đồ uống & âm nhạc'

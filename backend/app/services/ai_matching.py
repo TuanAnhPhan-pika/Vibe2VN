@@ -163,7 +163,11 @@ async def semantic_match_places(
         f"{party.adults} người lớn, {party.children} trẻ em, {party.seniors} người già"
         if party else f"{prefs.travelers} người"
     )
-    instructions = "Chỉ đánh giá dựa trên danh sách id được cung cấp, không bịa id mới. Chợ đêm/bar phải là night và mealRole không phải lunch/dinner/all_meals."
+    instructions = (
+        "Chỉ đánh giá dựa trên danh sách id được cung cấp, không bịa id mới. "
+        "Chợ đêm/bar phải là night và mealRole không phải lunch/dinner/all_meals. "
+        "vibeScore đánh giá KHÔNG KHÍ & PHONG CÁCH tổng thể của chuyến đi: điểm tham quan thiên nhiên, đồi thông, nông trại, thung lũng, chợ đêm, bar chill hợp không khí chuyến đi phải được chấm cao (65-88), không chỉ dồn điểm cao cho quán cà phê và quán ăn."
+    )
     # Split into parallel chunks of 20 places so multi-day pools (44-68 places) never exceed context or truncate JSON.
     chunks = [filtered[i:i + 20] for i in range(0, min(len(filtered), 80), 20)]
 
@@ -186,7 +190,7 @@ async def semantic_match_places(
             f"- Lưu ý di chuyển: {', '.join(prefs.accessibilityNotes) or 'không'}\n"
             f"- Vibe/hoạt động từ video/chat: {', '.join(a.name for a in dna.activities[:6]) or 'tham quan nổi bật'}\n"
             f"Ứng viên (JSON): {json.dumps(candidate_rows, ensure_ascii=False)}\n\n"
-            "Trả về JSON {items:[{id, vibeScore(0-100), dietaryOk(bool), accessibilityOk(bool), "
+            "Trả về JSON {items:[{id, vibeScore(0-100: chấm theo không khí & trải nghiệm tổng thể của chuyến đi; điểm tham quan/thiên nhiên/nông trại/chợ đêm/bar hợp phong cách chấm 65-88, không chỉ ưu ái cafe/quán ăn), dietaryOk(bool), accessibilityOk(bool), "
             "preferredTimeSlot(early_morning|morning|lunch|afternoon|sunset|evening|night|any), "
             "activityWeight(1=nhỏ/vừa,2=lớn~2-3h,3=nửa ngày 4h), "
             "visitDurationMinutes(tượng đài/cầu/check-in 20-30; cafe 45; quán ăn 60-75; bảo tàng/chùa/di tích lớn 90-120; khu du lịch/đảo/công viên giải trí 180-240), "

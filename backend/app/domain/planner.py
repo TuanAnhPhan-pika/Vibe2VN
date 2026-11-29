@@ -52,6 +52,28 @@ def _initial_day_clock(day_start, day_end, current, stop_index: int, *, day_inde
     return current
 
 
+_NON_BREAKFAST_RE = re.compile(r"\b(nuong|bbq|lau|buffet|nhau|bia|com nieu|hai san|steak)\b")
+
+
+def _is_breakfast_venue(place: Place) -> bool:
+    meal_role = getattr(place, "mealRole", None)
+    regex_breakfast = bool(
+        re.search(r"\b(phở|bún|cháo|xôi|bánh mì|bánh căn|bánh ướt|bánh cuốn|bánh canh|hủ tiếu|mì quảng|điểm tâm|ăn sáng|lòng gà|bánh bèo)\b", place.name.lower())
+        or re.search(r"\b(pho bo|pho ga|pho kho|quan pho|tiem pho|bun bo|bun rieu|bun ca|banh mi|banh can|banh uot|banh cuon|banh canh|hu tieu|mi quang|diem tam|an sang|long ga|banh beo)\b", plain(place.name))
+    )
+    if meal_role == "breakfast":
+        return True
+    if meal_role == "all_meals":
+        return regex_breakfast or not bool(_NON_BREAKFAST_RE.search(plain(place.name)))
+    return regex_breakfast and meal_role not in {"dinner", "none"}
+
+
+def _is_sightseeing_place(place: Place) -> bool:
+    if _is_night_only_place(place):
+        return False
+    return venue_kind(place) in {None, "attraction", "park", "beach"}
+
+
 def _is_night_only_place(place: Place) -> bool:
     if place.dataStatus == "fixture":
         return False
@@ -106,11 +128,7 @@ def _time_context_adjustment(place: Place, arrival, stops: list[PlanStop], wishe
     kind = venue_kind(place)
     if kind in {"restaurant", "seafood"}:
         meal_role = getattr(place, "mealRole", None)
-        regex_breakfast = bool(
-            re.search(r"\b(phở|bún|cháo|xôi|bánh mì|bánh căn|bánh ướt|bánh cuốn|bánh canh|hủ tiếu|mì quảng|điểm tâm|ăn sáng|lòng gà|bánh bèo)\b", place.name.lower())
-            or re.search(r"\b(pho bo|pho ga|pho kho|quan pho|tiem pho|bun bo|bun rieu|bun ca|banh mi|banh can|banh uot|banh cuon|banh canh|hu tieu|mi quang|diem tam|an sang|long ga|banh beo)\b", plain(place.name))
-        )
-        is_breakfast = meal_role in {"breakfast", "all_meals"} or (regex_breakfast and meal_role not in {"dinner", "none"})
+        is_breakfast = _is_breakfast_venue(place)
         if effective_hour < 10.75 and not is_breakfast:
             score -= 18.0
         for prev in stops:
@@ -136,8 +154,10 @@ def _time_context_adjustment(place: Place, arrival, stops: list[PlanStop], wishe
         or (17.75 <= effective_hour <= 20.25 and not _has_meal_in_window(stops, 17.5, 20.5))
     ):
         score -= 18.0
-    elif kind is None and 8.0 <= effective_hour <= 17.5:
+    elif _is_sightseeing_place(place) and 8.0 <= effective_hour <= 17.5:
         score += 6.0
+        if 8.5 <= effective_hour <= 16.5 and not any(_is_sightseeing_place(s.place) for s in stops):
+            score += 18.0
         if stops and venue_kind(stops[-1].place) in {"restaurant", "seafood", "cafe"}:
             score += 4.0
     elif effective_hour >= 20.5 and not (contexts & {"evening", "night"}):
@@ -226,7 +246,7 @@ async def schedule(
         )
         day_visit_budget = min(int(max(4.0, day_span_hours - 1.5) * 60), max(420, target_units * 65))
         clock_jumps = 0
-        for stop_idx in range(max_stops_today + 2):
+        for stop_idx in range(max_stops_today + 3):
             day_visit_minutes = sum(s.visitDurationMinutes for s in stops)
             units_used = sum(max(1, s.place.activityWeight) for s in stops)
             has_remaining_locked = any(
@@ -243,6 +263,14 @@ async def schedule(
             has_dinner_today = _has_meal_in_window(stops, 17.0, 21.5)
             has_remaining_dinner = any(
                 venue_kind(p) in {"restaurant", "seafood"} and getattr(p, "mealRole", None) not in {"breakfast", "none"}
+                for p in remaining.values()
+            )
+            has_nightlife_today = any(
+                _is_night_only_place(s.place) or venue_kind(s.place) == "nightlife"
+                for s in stops
+            )
+            has_remaining_nightlife = any(
+                _is_night_only_place(p) or venue_kind(p) == "nightlife"
                 for p in remaining.values()
             )
             need_forced_meal = (
@@ -262,10 +290,18 @@ async def schedule(
                 and has_remaining_dinner
                 and current.hour < 20
             )
+            need_forced_nightlife = (
+                explicit_target is None
+                and prefs.dayEndHour >= 22
+                and "evening" in sessions
+                and not has_nightlife_today
+                and has_remaining_nightlife
+                and current < day_end - timedelta(hours=1)
+            )
             over_unit_budget = has_live_candidates and not has_remaining_locked and (
                 units_used >= target_units or (len(stops) >= 3 and day_visit_minutes >= day_visit_budget)
             )
-            if over_unit_budget and not need_forced_meal and not need_forced_dinner:
+            if over_unit_budget and not need_forced_meal and not need_forced_dinner and not need_forced_nightlife:
                 break
             paced_current = _initial_day_clock(day_start, day_end, current, stop_idx, day_index=day_index) if has_live_candidates else current
             options = []
@@ -291,6 +327,10 @@ async def schedule(
                             or getattr(place, "mealRole", None) in {"breakfast", "none"}
                         ):
                             continue
+                        if not need_forced_meal and not need_forced_dinner and need_forced_nightlife and not (
+                            _is_night_only_place(place) or kind == "nightlife"
+                        ):
+                            continue
                     bkey = brand_key(place.name)
                     if any(
                         plain(place.name) == plain(stop.place.name)
@@ -312,7 +352,7 @@ async def schedule(
                         (kind == "beach" and not wants_multi_beach and prev_kind == "beach") or
                         (kind == "beach" and not wants_multi_beach and sum(1 for stop in stops if venue_kind(stop.place) == "beach") >= 1) or
                         (kind == "beach" and not wants_multi_beach and sum(1 for stop in [*prior_stops, *stops] if venue_kind(stop.place) == "beach") >= 2) or
-                        (kind in {"restaurant", "seafood"} and not food_tour_mode and prev_kind in {"restaurant", "seafood"}) or
+                        (kind in {"restaurant", "seafood"} and not food_tour_mode and not (over_unit_budget and need_forced_dinner) and prev_kind in {"restaurant", "seafood"}) or
                         (kind in {"restaurant", "seafood"} and sum(1 for stop in stops if venue_kind(stop.place) in {"restaurant", "seafood"}) >= max_meals) or
                         (kind in {"market", "shopping"} and sum(1 for stop in stops if venue_kind(stop.place) in {"market", "shopping"}) >= max_markets) or
                         (kind == "shopping" and not wants_market_wish and sum(1 for stop in [*prior_stops, *stops] if venue_kind(stop.place) == "shopping") >= 1) or
@@ -333,14 +373,27 @@ async def schedule(
                     noon_floor = day_start.replace(hour=12, minute=0, second=0, microsecond=0)
                     if day_end >= noon_floor and earliest_base < noon_floor:
                         earliest_base = noon_floor
+                if not required and place.dataStatus != "fixture" and not food_tour_mode and is_meal_venue:
+                    if not _is_breakfast_venue(place):
+                        lunch_floor = day_start.replace(hour=11, minute=0, second=0, microsecond=0)
+                        if day_end >= lunch_floor and earliest_base < lunch_floor:
+                            earliest_base = lunch_floor
+                    if _has_meal_in_window(stops, 10.5, 14.5):
+                        dinner_floor = day_start.replace(hour=17, minute=30, second=0, microsecond=0)
+                        if day_end >= dinner_floor and earliest_base < dinner_floor:
+                            earliest_base = dinner_floor
                 if _is_night_only_place(place) or (over_unit_budget and not need_forced_meal and need_forced_dinner):
                     night_floor = day_start.replace(hour=18, minute=0, second=0, microsecond=0)
                     if day_end >= night_floor and earliest_base < night_floor:
                         earliest_base = night_floor
+                if over_unit_budget and not need_forced_meal and not need_forced_dinner and need_forced_nightlife:
+                    late_floor = day_start.replace(hour=20, minute=0, second=0, microsecond=0)
+                    if day_end >= late_floor and earliest_base < late_floor:
+                        earliest_base = late_floor
                 if req_bounds is not None and earliest_base < req_bounds[0]:
                     earliest_base = req_bounds[0]
                 slot = visit_window(place, earliest_base, day_end)
-                if slot is None and paced_current > current and req_bounds is None and not _is_night_only_place(place) and not ("morning" not in sessions and not is_meal_venue):
+                if slot is None and paced_current > current and req_bounds is None and not _is_night_only_place(place) and not ("morning" not in sessions and not is_meal_venue) and not is_meal_venue:
                     slot = visit_window(place, current + timedelta(seconds=estimated.durationSeconds, minutes=BUFFER_MINUTES), day_end)
                 if slot is None:
                     continue
@@ -463,7 +516,7 @@ async def schedule(
                 )
                 options.append((priority, place, detour_minutes, best_match, jump_to_evening, arrival))
             sorted_options = sorted(options, key=lambda item: item[0])
-            if not (over_unit_budget and need_forced_dinner):
+            if not (over_unit_budget and (need_forced_dinner or need_forced_nightlife)):
                 daytime_options = [opt for opt in sorted_options if not opt[4]]
                 if daytime_options:
                     sorted_options = [*daytime_options, *(opt for opt in sorted_options if opt[4])]
@@ -503,12 +556,31 @@ async def schedule(
                         )
                         if noon_start > start_clock and day_end >= day_start.replace(hour=12, minute=0, second=0, microsecond=0):
                             start_clock = noon_start
+                    if place.canonicalId not in locked and place.dataStatus != "fixture" and not food_tour_mode and venue_kind(place) in {"restaurant", "seafood"}:
+                        if not _is_breakfast_venue(place):
+                            lunch_start = day_start.replace(hour=11, minute=0, second=0, microsecond=0) - timedelta(
+                                seconds=matrix.get((location, place.canonicalId)).durationSeconds, minutes=BUFFER_MINUTES
+                            )
+                            if lunch_start > start_clock and day_end >= day_start.replace(hour=11, minute=0, second=0, microsecond=0):
+                                start_clock = lunch_start
+                        if _has_meal_in_window(stops, 10.5, 14.5):
+                            dinner_start = day_start.replace(hour=17, minute=30, second=0, microsecond=0) - timedelta(
+                                seconds=matrix.get((location, place.canonicalId)).durationSeconds, minutes=BUFFER_MINUTES
+                            )
+                            if dinner_start > start_clock and day_end >= day_start.replace(hour=17, minute=30, second=0, microsecond=0):
+                                start_clock = dinner_start
                     if _is_night_only_place(place) or (over_unit_budget and not need_forced_meal and need_forced_dinner):
                         night_start = day_start.replace(hour=18, minute=0, second=0, microsecond=0) - timedelta(
                             seconds=matrix.get((location, place.canonicalId)).durationSeconds, minutes=BUFFER_MINUTES
                         )
                         if night_start > start_clock and day_end >= day_start.replace(hour=18, minute=0, second=0, microsecond=0):
                             start_clock = night_start
+                    if over_unit_budget and not need_forced_meal and not need_forced_dinner and need_forced_nightlife:
+                        late_start = day_start.replace(hour=20, minute=0, second=0, microsecond=0) - timedelta(
+                            seconds=matrix.get((location, place.canonicalId)).durationSeconds, minutes=BUFFER_MINUTES
+                        )
+                        if late_start > start_clock and day_end >= day_start.replace(hour=20, minute=0, second=0, microsecond=0):
+                            start_clock = late_start
                     place_req_timing = _must_visit_timing_for(place, prefs) if place.canonicalId in locked else None
                     place_req_bounds = _must_visit_bounds(place_req_timing, day_start, day_end) if place_req_timing else None
                     if place_req_bounds is not None:

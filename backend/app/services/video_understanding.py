@@ -68,8 +68,9 @@ async def analyze_wishes_to_dna(wishes: str, region: str, day_end_hour: int, htt
         prompt = (
             f"Tạo danh sách trải nghiệm du lịch (ExperienceDNA) cho chuyến đi tới {region or 'điểm đến'} "
             f"(hoạt động đến {end_label}) dựa trên yêu cầu của người dùng: {wishes}.\n"
-            "Hãy sinh 4-8 hoạt động cụ thể phù hợp điểm đến và khung giờ (nếu đi đêm muộn thì nhớ có hoạt động buổi tối/đêm như chợ đêm, acoustic bar, ăn khuya), "
-            "đánh đầy đủ tag '<category>.<subcategory>.<specific>' và facets ('mood:', 'view:', 'setting:', 'aesthetic:', 'time_context:')."
+            "Hãy sinh 4-8 hoạt động cụ thể phù hợp điểm đến và khung giờ (nếu đi đêm muộn thì nhớ có hoạt động buổi tối/đêm như chợ đêm, acoustic bar, ăn khuya). "
+            "Tên mỗi hoạt động (name) nên ngắn gọn 2-4 từ tiếng Việt có dấu, sát cụm tìm được trên Google Maps (vd 'Đồi săn mây', 'Cocktail bar chill', 'Quán bida', 'Nông trại tham quan', 'Chợ đêm ăn vặt'). "
+            "Đánh đầy đủ tag '<category>.<subcategory>.<specific>' và facets ('mood:', 'view:', 'setting:', 'aesthetic:', 'time_context:')."
         )
         raw: str | None = None
         if getattr(http.settings, "groq_api_key", ""):
