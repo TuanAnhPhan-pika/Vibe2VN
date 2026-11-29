@@ -77,7 +77,8 @@ class Pipeline:
 
     async def check_trip(self, prefs: Preferences) -> TripRoute:
         trip = await self.geo.resolve_trip(prefs)
-        if trip.distance.distanceMeters > prefs.maxOneWayKm * 1000:
+        limit = prefs.road_limit_meters
+        if trip.distance is not None and limit is not None and trip.distance.distanceMeters > limit:
             km = trip.distance.distanceMeters / 1000
             raise PlannerError(
                 "LIMIT_BELOW_DESTINATION",

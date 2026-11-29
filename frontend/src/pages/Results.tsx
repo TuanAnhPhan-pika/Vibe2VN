@@ -25,10 +25,11 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '../api/client'
+import { IntercityBooking } from '../components/IntercityBooking'
 import { Modal } from '../components/Modal'
 import { PlaceGallery } from '../components/PlaceGallery'
 import { TripMap } from '../components/TripMap'
-import { clock, date, km, money, placeAddress, weightKeys, weightLabels } from '../state'
+import { clock, date, km, modeName, money, placeAddress, usesIntercityTransport, weightKeys, weightLabels } from '../state'
 import type { GroupOffer, Mode, MustVisitTiming, MustVisitTimingMode, Place, Plan, ReplanAction, RouteLeg, Stop, VideoActivity, Weights } from '../types'
 
 const TIMING_LABELS: Record<MustVisitTimingMode, string> = {
@@ -424,8 +425,9 @@ export function Results({
   const visibleDays = dayFilter == null ? plan.days : plan.days.filter(d => d.day === dayFilter)
   const activeMapDay = dayFilter
   const activeDayStopsCount = dayFilter == null ? allStops.length : (plan.days.find(d => d.day === dayFilter)?.stops.length ?? 0)
-  const originLabel = formatPlaceTitle(plan.preferences.origin)
+  const intercity = usesIntercityTransport(plan.preferences.intercityMode)
   const regionLabel = formatPlaceTitle(plan.preferences.region)
+  const originLabel = intercity ? regionLabel : formatPlaceTitle(plan.preferences.origin)
   const endLabel = plan.preferences.tripEnd === 'destination' ? regionLabel : originLabel
   const hasRealVideo =
     plan.videoSource?.kind === 'upload' ||
@@ -454,7 +456,11 @@ export function Results({
 
   return <section className="result layla-result" aria-label={`Lịch trình phiên bản ${plan.itineraryVersion}`}>
     <header className="layla-route-bar">
-      <div className="layla-route-stepper">
+      {intercity && <IntercityBooking {...plan.preferences} />}
+      {intercity ? <div className="layla-route-destination intercity-itinerary">
+        <strong>Tham quan tại {regionLabel}</strong>
+        <span>{date(plan.preferences.startAt)} · {plan.preferences.days} ngày · {plan.preferences.travelers} người · {modeName[plan.preferences.travelMode]}</span>
+      </div> : <div className="layla-route-stepper">
         <span className="layla-route-endpoint"><MapPin size={14} />{originLabel}</span>
         <span className="layla-route-connector"><ModeIcon mode={plan.preferences.travelMode} /></span>
         <div className="layla-route-destination">
@@ -463,7 +469,7 @@ export function Results({
         </div>
         <span className="layla-route-connector"><ModeIcon mode={plan.preferences.travelMode} /></span>
         <span className="layla-route-endpoint"><MapPin size={14} />{endLabel}</span>
-      </div>
+      </div>}
 
       <div className="layla-toolbar-row">
         <div className="day-filter-pills" role="group" aria-label="Lọc theo ngày">
@@ -569,7 +575,7 @@ export function Results({
             const milestones = dayIndex === 0 && !introActive ? (plan.bookingMilestones ?? []) : []
             const dayStays = (plan.staySuggestions ?? []).filter(s => s.nightDay == null || s.nightDay === day.day)
             const showStayAfterDay = !introActive && dayStays.length > 0 && (
-              dayIndex < plan.days.length - 1 || plan.preferences.tripEnd === 'destination'
+              dayIndex < plan.days.length - 1 || intercity || plan.preferences.tripEnd === 'destination'
             )
             let lastPeriod = ''
             return <section key={day.day} className="layla-day-section" aria-label={`Ngày ${day.day}`}>
@@ -616,7 +622,7 @@ export function Results({
                 const isNewlyRevealed = introActive && seqIndex === revealedCount - 1
                 const prevLoc = index === 0 ? startPointLoc : day.stops[index - 1].place.location
                 const legLabel = index === 0
-                  ? (dayIndex === 0 ? `Xuất phát từ ${plan.preferences.origin}` : 'Di chuyển tới điểm đầu')
+                  ? (dayIndex === 0 ? `Xuất phát từ ${originLabel}` : 'Di chuyển tới điểm đầu')
                   : `Từ ${day.stops[index - 1].place.name}`
                 const chips = [...new Set((stop.place.experienceFeatures ?? []).map(formatExperienceChip))].slice(0, 2)
                 const period = periodInfo(stop.arriveAt)
@@ -745,7 +751,7 @@ export function Results({
 
               {!introActive && (day.endLeg ?? day.returnLeg) && <TravelLegConnector
                 leg={(day.endLeg ?? day.returnLeg)!}
-                label={day.endLeg ? `Di chuyển đến ${plan.preferences.region}` : `Quay về ${plan.preferences.origin}`}
+                label={day.endLeg ? `Di chuyển đến ${regionLabel}` : `Quay về ${originLabel}`}
                 fromLoc={day.stops.at(-1)?.place.location}
                 toLoc={endPointLoc}
               />}
@@ -868,11 +874,12 @@ export function Results({
 
     <footer className="layla-bottom-bar">
       <div className="layla-bottom-summary">
-        <strong>Tổng: {km(plan.totals.distanceKm)} km · {plan.totals.travelMinutes} phút di chuyển</strong>
+        <strong>{intercity ? 'Tại điểm đến' : 'Tổng'}: {km(plan.totals.distanceKm)} km · {plan.totals.travelMinutes} phút di chuyển</strong>
         <span>
           {finalCost ? `Tạm tính ${money(finalCost[0])} – ${money(finalCost[1])}`
             : costs ? `Điểm có giá ${money(costs[0])} – ${money(costs[1])}`
               : 'Chưa gồm lưu trú & chi phí phát sinh'}
+          {intercity && ' · Chưa gồm vé chặng đến'}
         </span>
       </div>
       <div className="layla-bottom-actions">

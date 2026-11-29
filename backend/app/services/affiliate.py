@@ -15,6 +15,7 @@ from app.schemas import (
     Preferences,
     StaySuggestion,
     TimelineBookingMilestone,
+    uses_intercity_transport,
 )
 
 _ISLAND_HINTS = ("phu quoc", "con dao", "ly son", "phu quy", "cat ba", "nam du")
@@ -72,7 +73,7 @@ def build_timeline_milestones(
 
     origin_label = _title_place(prefs.origin)
     region_label = _title_place(prefs.region)
-    if intercity:
+    if intercity and prefs.intercityMode is None:
         dep_links: list[BookingLink] = []
         use_flight = (trip_distance_km or 0) >= 250 or is_island
         if use_flight and pub_id and settings.accesstrade_gotadi_campaign_id:
@@ -275,16 +276,17 @@ async def search_stay_suggestions(
     days: list | None = None,
 ) -> list[StaySuggestion]:
     """Search real accommodations matching the trip's luxury tier, varying per overnight night."""
-    if prefs.days <= 1 and prefs.tripEnd != "destination":
+    staying_at_destination = prefs.tripEnd == "destination" or uses_intercity_transport(prefs.intercityMode)
+    if prefs.days <= 1 and not staying_at_destination:
         return []
 
     if days:
         overnight_days = [
             d.day for idx, d in enumerate(days)
-            if idx < len(days) - 1 or prefs.tripEnd == "destination"
+            if idx < len(days) - 1 or staying_at_destination
         ]
     else:
-        total_nights = prefs.days if prefs.tripEnd == "destination" else max(1, prefs.days - 1)
+        total_nights = prefs.days if staying_at_destination else max(1, prefs.days - 1)
         overnight_days = list(range(1, total_nights + 1))
     if not overnight_days:
         return []

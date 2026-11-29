@@ -55,7 +55,8 @@ async def verify_visit(
     leg = await routes.quote(from_id, place.canonicalId, prefs.travelMode, departure)
     if not usable_leg(leg, prefs.travelMode):
         return None, None
-    if from_id == origin_id and leg.distanceMeters > prefs.maxOneWayKm * 1000:
+    limit = prefs.road_limit_meters
+    if from_id == origin_id and limit is not None and leg.distanceMeters > limit:
         return None, None
     earliest = departure + timedelta(seconds=leg.durationSeconds, minutes=BUFFER_MINUTES)
     arrive = covering_slot(place, earliest, day_end)

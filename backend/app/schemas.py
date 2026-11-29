@@ -3,10 +3,15 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Mode = Literal["DRIVE", "TWO_WHEELER", "WALK"]
+IntercityMode = Literal["self_drive", "flight", "train", "bus", "ferry"]
 DataStatus = Literal["live", "partial", "fixture"]
 TripEnd = Literal["origin", "destination"]
 VibeMode = Literal["strict", "balanced", "flexible"]
 MAX_ROAD_KM = 3000
+
+
+def uses_intercity_transport(mode: IntercityMode | None) -> bool:
+    return mode is not None and mode != "self_drive"
 
 
 class Schema(BaseModel):
@@ -85,6 +90,7 @@ class Preferences(Schema):
     days: int = Field(default=1, ge=1, le=5)
     dayEndHour: int = Field(default=22, ge=12, le=26)
     vibeMode: VibeMode = "balanced"
+    intercityMode: IntercityMode | None = None
     travelMode: Mode = "DRIVE"
     tripEnd: TripEnd = "origin"
     transport: Transport | None = None
@@ -103,6 +109,16 @@ class Preferences(Schema):
     mustVisitTimings: dict[str, MustVisitTiming] = Field(default_factory=dict)
     avoid: list[str] = Field(default_factory=list, max_length=20)
     useDemoVideo: bool = False
+
+    @property
+    def road_limit_meters(self) -> float | None:
+        return None if uses_intercity_transport(self.intercityMode) else self.maxOneWayKm * 1000
+
+    @model_validator(mode="after")
+    def keep_intercity_itinerary_at_destination(self):
+        if uses_intercity_transport(self.intercityMode):
+            self.tripEnd = "origin"
+        return self
 
     @field_validator("dietaryConstraints", "accessibilityNotes")
     @classmethod
@@ -484,6 +500,7 @@ class ChatDraft(Schema):
     region: str | None = Field(default=None, max_length=200)
     startAt: str | None = Field(default=None, max_length=60)
     days: int | None = Field(default=None, ge=1, le=5)
+    intercityMode: IntercityMode | None = "self_drive"
     travelMode: Mode | None = None
     tripEnd: TripEnd | None = None
     transport: Transport | None = None
@@ -542,7 +559,7 @@ class ChatRequest(Schema):
     @field_validator("field")
     @classmethod
     def valid_chat_field(cls, value):
-        allowed = {"origin", "region", "startAt", "days", "travelMode", "transport", "maxOneWayKm", "budgetVnd", "travelers", "wishes"}
+        allowed = {"origin", "region", "intercityMode", "startAt", "days", "travelMode", "transport", "maxOneWayKm", "budgetVnd", "travelers", "wishes"}
         if value is not None and value not in allowed and not value.startswith("mustVisitTiming:"):
             raise ValueError("Trường hội thoại không hợp lệ.")
         return value

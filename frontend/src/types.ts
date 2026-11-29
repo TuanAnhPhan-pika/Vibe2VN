@@ -1,4 +1,5 @@
 export type Mode = 'DRIVE' | 'TWO_WHEELER' | 'WALK'
+export type IntercityMode = 'self_drive' | 'flight' | 'train' | 'bus' | 'ferry'
 export type TripEnd = 'origin' | 'destination'
 export type VibeMode = 'strict' | 'balanced' | 'flexible'
 export type PaceMode = 'relaxed' | 'balanced' | 'packed'
@@ -16,6 +17,7 @@ export type TripDistance = { distanceMeters: number; durationSeconds: number; so
 export type Weights = { vibe: number; price: number; reviews: number; proximity: number }
 export type Draft = {
   origin: string | null; region: string | null; startAt: string | null; days: number | null;
+  intercityMode: IntercityMode | null;
   travelMode: Mode | null; maxOneWayKm: number | null; budgetVnd: number | null; travelers: number | null;
   partyComposition?: PartyComposition | null; pace?: PaceMode; stopsPerDay?: (number | null)[] | null;
   activeSessions?: SessionName[]; dietaryConstraints?: string[]; accessibilityNotes?: string[];
@@ -100,7 +102,7 @@ export type Plan = {
   sources: Source[]; dataStatus: 'live' | 'partial' | 'fixture'; generatedAt: string; feasibility: string;
   videoSource?: VideoSource | null;
 }
-export type ChatField = 'origin' | 'region' | 'startAt' | 'days' | 'travelMode' | 'transport' | 'maxOneWayKm' | 'budgetVnd' | 'travelers' | 'wishes' | `mustVisitTiming:${string}` | null
+export type ChatField = 'origin' | 'region' | 'intercityMode' | 'startAt' | 'days' | 'travelMode' | 'transport' | 'maxOneWayKm' | 'budgetVnd' | 'travelers' | 'wishes' | `mustVisitTiming:${string}` | null
 export type ReplanAction = { action: 'refresh' | 'set_mode' | 'remove' | 'lock' | 'unlock' | 'replace' | 'update_preferences'; placeId?: string; travelMode?: Mode; replacementPlaceId?: string; replacementQuery?: string; preferences?: Preferences; timing?: MustVisitTiming }
 export type ChatReply = { reply: string; draft: Draft; nextField: ChatField; suggestions: string[]; readyToPlan: boolean; replanAction?: ReplanAction }
 export type Providers = { demo: boolean; providers: { provider: string; status: string; message: string }[] }

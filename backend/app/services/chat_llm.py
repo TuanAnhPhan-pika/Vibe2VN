@@ -7,7 +7,7 @@ from datetime import datetime
 from app.config import Settings
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy
-from app.schemas import ChatDraft, ChatRequest, MustVisitTiming, Preferences, Transport
+from app.schemas import ChatDraft, ChatRequest, MustVisitTiming, Preferences, Transport, uses_intercity_transport
 from app.services.chat import (
     QUESTIONS,
     _extract_inline_must_visits,
@@ -17,6 +17,7 @@ from app.services.chat import (
     next_field,
     parse_plan_edit_command,
     split_place_and_timing,
+    trip_question,
 )
 from app.services.intent_parser import plain
 from app.timezones import VN
@@ -67,6 +68,7 @@ CHAT_LLM_SCHEMA = {
             "properties": {
                 "origin": {"type": ["string", "null"]},
                 "region": {"type": ["string", "null"]},
+                "intercityMode": {"type": ["string", "null"], "enum": ["self_drive", "flight", "train", "bus", "ferry", None]},
                 "startAt": {"type": ["string", "null"]},
                 "days": {"type": ["integer", "null"]},
                 "travelMode": {"type": ["string", "null"], "enum": ["DRIVE", "TWO_WHEELER", "WALK", None]},
@@ -174,6 +176,8 @@ def _build_prompt(request: ChatRequest) -> str:
         "(chỉ điền trường có căn cứ rõ, giữ null cho trường chưa nói). "
         "Chú ý: 'củ'/'tr'/'triệu' -> VND (vd 5 củ = 5000000); 'cuối tuần'/'ngày mai'/'30-11' -> ISO +07:00; "
         "'tự túc' -> self, 'thuê xe' -> rental, 'đặt xe' -> booked; "
+        "intercityMode là cách đến điểm đến (máy bay=flight, tàu hỏa=train, xe khách=bus, tàu cao tốc/phà=ferry, tự lái=self_drive). Chỉ điền khi người dùng nói rõ. "
+        "travelMode và transportMethod dành cho di chuyển tại điểm đến. Với flight/train/bus/ferry, startAt là giờ bắt đầu tham quan sau khi đến nơi; không lấy giờ khởi hành hoặc giờ vé làm startAt. "
         "tách người lớn/trẻ em/người già vào partyComposition (có người già -> pace='relaxed'); "
         "không thịt heo/Halal -> dietaryConstraints=['no_pork','halal'], dị ứng hải sản -> 'no_seafood'; "
         "'không chơi tối' -> activeSessions=['morning','afternoon'], 'không chơi sáng' -> ['afternoon','evening']; "
@@ -306,13 +310,16 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
     if not isinstance(patch, dict):
         return base_draft
     scalar_keys = (
-        "origin", "region", "startAt", "days", "travelMode", "tripEnd",
+        "origin", "region", "startAt", "days", "intercityMode", "travelMode", "tripEnd",
         "maxOneWayKm", "budgetVnd", "travelers", "pace", "dayEndHour", "vibeMode",
     )
     for key in scalar_keys:
         val = patch.get(key)
         if val is not None and val != "":
             data[key] = val
+    if uses_intercity_transport(base_draft.intercityMode) != uses_intercity_transport(data["intercityMode"]):
+        data["startAt"] = patch.get("startAt")
+        data["maxOneWayKm"] = None
     pc = patch.get("partyComposition")
     if isinstance(pc, dict):
         adults = max(0, min(20, int(pc.get("adults") or 0)))
@@ -429,7 +436,13 @@ def _build_llm_replan_action(raw_action: dict | None, draft: ChatDraft) -> dict 
 
 async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: str = "local") -> dict:
     # Layer 1: Fast-path for standard quick-reply buttons & must-visit timing answers (0 tokens)
-    if (request.field and request.field.startswith("mustVisitTiming:")) or _is_fast_path(request.message):
+    field = request.field or next_field(request.draft)
+    if (
+        field == "intercityMode"
+        or (field == "startAt" and uses_intercity_transport(request.draft.intercityMode))
+        or (field and field.startswith("mustVisitTiming:"))
+        or _is_fast_path(request.message)
+    ):
         return chat(request)
 
     # Layer 2: Pre-filter obvious off-topic or prompt-injection attempts (0 tokens)
@@ -497,7 +510,9 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
     island_note = ""
     island_suggestion: list[str] = []
     if (
-        draft.origin
+        "intercityMode" not in request.draft.model_fields_set
+        and not uses_intercity_transport(draft.intercityMode)
+        and draft.origin
         and draft.region
         and plain(draft.origin) != plain(draft.region)
         and any(k in plain(draft.region) for k in _ISLAND_REGIONS)
@@ -516,7 +531,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
     llm_suggestions = [str(s).strip() for s in (llm_result.get("suggestions") or []) if str(s).strip()][:4]
 
     if nxt:
-        question, default_sugg = QUESTIONS[nxt]
+        question, default_sugg = trip_question(nxt, draft)
         clean_ack = ""
         if llm_reply:
             safe_sentences = [
@@ -528,7 +543,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
             ]
             clean_ack = safe_sentences[0] if safe_sentences else ""
         reply_text = f"{island_note}{clean_ack} {question}".strip() if clean_ack else f"{island_note}{question}"
-        merged_sugg = [*island_suggestion, *(default_sugg or llm_suggestions)]
+        merged_sugg = [*island_suggestion, *default_sugg] if nxt == "startAt" else [*island_suggestion, *(default_sugg or llm_suggestions)]
         return {
             "reply": reply_text,
             "draft": draft.model_dump(),

@@ -7,7 +7,7 @@ from app.domain.experience import brand_key, infer_time_contexts, is_temple_plac
 from app.domain.route_opening_check import BUFFER_MINUTES, usable_leg, verify_visit, visit_window
 from app.domain.visit_cost import transport_cost, trip_price
 from app.errors import PlannerError
-from app.schemas import DayPlan, MustVisitTiming, Place, PlanStop, Preferences, RouteMatrix, Totals
+from app.schemas import DayPlan, MustVisitTiming, Place, PlanStop, Preferences, RouteMatrix, Totals, uses_intercity_transport
 from app.services.intent_parser import plain
 from app.timezones import VN
 
@@ -154,6 +154,7 @@ async def schedule(
     days, warnings, explanations = [], [], []
     known_max = known_min = 0
     distance_done = 0
+    intercity = uses_intercity_transport(prefs.intercityMode)
     to_destination = prefs.tripEnd == "destination" and destination_id is not None
     end_id = destination_id if to_destination else origin_id
     self_managed = prefs.transport is not None and prefs.transport.method == "self"
@@ -172,10 +173,13 @@ async def schedule(
     coverage_weight = weights["vibe"] / sum(weights.values())
     for day_index in range(prefs.days):
         current = prefs.startAt.astimezone(VN) + timedelta(days=day_index)
+        if intercity and day_index:
+            current = current.replace(hour=7, minute=0, second=0, microsecond=0)
         day_start = current
         day_end = day_start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=prefs.dayEndHour)
         if current >= day_end:
-            raise PlannerError("INVALID_DAY_WINDOW", "Giờ khởi hành phải sớm hơn giờ kết thúc ngày.", 422)
+            start_label = "Giờ bắt đầu tham quan" if intercity else "Giờ khởi hành"
+            raise PlannerError("INVALID_DAY_WINDOW", f"{start_label} phải sớm hơn giờ kết thúc ngày.", 422)
         day_span_hours = (day_end - day_start).total_seconds() / 3600.0
         start_id = end_id if to_destination and day_index else origin_id
         location, stops, last_return = start_id, [], None
@@ -701,9 +705,14 @@ async def schedule(
     if not days:
         raise PlannerError(
             "NO_FEASIBLE_PLAN",
+            "Chưa xếp được lịch trình khả thi trong khung giờ tham quan và ngân sách hiện tại." if intercity else
             "Chưa xếp được lịch trình khả thi trong khung giờ khởi hành, giờ mở cửa và ngân sách hiện tại.",
             409,
-            action_hint="Bấm Sửa điều kiện để đổi giờ khởi hành sớm hơn, kéo dài giờ kết thúc ngày, tăng giới hạn km hoặc tắt ngân sách cứng.",
+            action_hint=(
+                "Bấm Sửa điều kiện để điều chỉnh giờ tham quan, kéo dài giờ kết thúc ngày hoặc điều chỉnh ngân sách."
+                if intercity else
+                "Bấm Sửa điều kiện để đổi giờ khởi hành sớm hơn, kéo dài giờ kết thúc ngày, tăng giới hạn km hoặc tắt ngân sách cứng."
+            ),
         )
     if len(days) < prefs.days:
         warnings.append(f"Chỉ xếp được {len(days)}/{prefs.days} ngày; chưa đủ địa điểm khả thi để lấp các ngày còn lại.")

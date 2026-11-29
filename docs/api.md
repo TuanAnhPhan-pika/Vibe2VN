@@ -45,7 +45,11 @@ Ví dụ preferences:
 }
 ```
 
-`travelMode` nhận `DRIVE`, `TWO_WHEELER` hoặc `WALK`. Ngày giờ dùng ISO 8601 có offset. `maxOneWayKm` là số km đường bộ tối đa từ nơi xuất phát. `dayEndHour` tính theo giờ Việt Nam và gồm chặng quay về. `budgetHard` loại điểm thiếu giá hoặc vượt phần ngân sách được xác minh. `mustVisit` tối đa 8 điểm, `avoid` tối đa 20.
+`intercityMode` nhận `self_drive`, `flight`, `train`, `bus` hoặc `ferry`. Bỏ trường này giữ cách lập lịch đường bộ của API cũ. Chat UI gửi `draft.intercityMode: null` để yêu cầu chọn phương tiện đến điểm đến trước khi tạo lịch.
+
+`travelMode` nhận `DRIVE`, `TWO_WHEELER` hoặc `WALK`. Ngày giờ dùng ISO 8601 có offset. Với `self_drive`, `startAt` là giờ khởi hành và `maxOneWayKm` là giới hạn đường bộ từ nơi xuất phát. Với máy bay, tàu, xe khách hoặc phà, `startAt` là giờ bắt đầu tham quan sau khi đến nơi. `travelMode` áp dụng cho các chặng tại điểm đến, `Plan.originPoint` là điểm bắt đầu lịch tham quan tại đó, và tổng khoảng cách, thời gian, chi phí chỉ tính lịch tham quan. Giao diện mở các trang đặt vé công khai theo phương tiện đã chọn. Giá, giờ và tình trạng chỗ do trang đặt vé cung cấp.
+
+`dayEndHour` tính theo giờ Việt Nam và gồm chặng quay về. `budgetHard` loại điểm thiếu giá hoặc vượt phần ngân sách được xác minh. `mustVisit` tối đa 8 điểm, `avoid` tối đa 20.
 
 ## Video và URL
 

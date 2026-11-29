@@ -391,7 +391,7 @@ def rank(
             if prefs.tripEnd == "destination" and place.distanceFromDestinationMeters is not None
             else place.distanceFromOriginMeters
         )
-        proximity = max(0, 1 - distance / (prefs.maxOneWayKm * 1000)) if distance is not None else 0
+        proximity = max(0, 1 - distance / (prefs.road_limit_meters or 25_000)) if distance is not None else 0
         place.scoreBreakdown = {"vibe": round(vibe, 3), "price": round(price_score, 3), "reviews": round(review, 3), "proximity": round(proximity, 3)}
         base_score = sum(place.scoreBreakdown[key] * weight for key, weight in weights.items()) / total * 100
         if place.touristQuality is not None:

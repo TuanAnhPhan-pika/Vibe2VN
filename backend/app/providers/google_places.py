@@ -128,7 +128,7 @@ class GooglePlacesProvider:
     async def search(self, query: str, prefs: Preferences, center: Location | None = None):
         body = {"textQuery": query, "languageCode": "vi", "regionCode": "VN", "pageSize": 10}
         if center:
-            body["locationBias"] = {"circle": {"center": {"latitude": center.lat, "longitude": center.lng}, "radius": min(50000, prefs.maxOneWayKm * 1000)}}
+            body["locationBias"] = {"circle": {"center": {"latitude": center.lat, "longitude": center.lng}, "radius": min(50_000, prefs.road_limit_meters or 50_000)}}
         raw = await self.http.request("POST", "https://places.googleapis.com/v1/places:searchText", headers=self.headers(SEARCH_MASK), json=body)
         return [p for row in raw.get("places", []) if (p := normalize(row, prefs))]
 

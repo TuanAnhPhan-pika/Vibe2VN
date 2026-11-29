@@ -45,6 +45,62 @@ def test_distance_limit_uses_the_measured_destination_route():
     assert result.json()["error"]["details"][0]["distanceMeters"] == minimum_meters
 
 
+def test_chat_confirms_intercity_mode_and_local_start_time():
+    draft = {"intercityMode": None, "origin": "TP.HCM"}
+
+    def reply(message, field):
+        nonlocal draft
+        response = client.post("/api/chat", json={"message": message, "draft": draft, "field": field})
+        assert response.status_code == 200, response.text
+        data = response.json()
+        draft = data["draft"]
+        return data
+
+    route = reply("Phú Quốc", "region")
+    assert route["nextField"] == "intercityMode"
+    assert "Máy bay" in route["suggestions"]
+    assert "Tự lái / đi phượt" in route["suggestions"]
+    flight = reply("Máy bay", "intercityMode")
+    assert flight["nextField"] == "startAt"
+    assert "bắt đầu tham quan" in flight["reply"]
+    assert draft["origin"] == "TP.HCM" and draft["region"] == "Phú Quốc"
+    assert draft["intercityMode"] == "flight" and draft["travelMode"] is None
+    assert reply("Ngày mai", "startAt")["nextField"] == "startAt"
+    assert draft["startAt"] is None
+    assert reply("Ngày mai 13:30", "startAt")["nextField"] == "days"
+    assert draft["startAt"].endswith("T13:30:00+07:00")
+    travel = reply("2 ngày", "days")
+    assert travel["nextField"] == "travelMode"
+    assert "Khi tới nơi" in travel["reply"]
+    reply("Xe máy", "travelMode")
+    assert draft["intercityMode"] == "flight" and draft["travelMode"] == "TWO_WHEELER"
+    assert draft["transport"]["method"] == "self"
+
+
+def test_intercity_plan_and_replan_route_only_at_destination():
+    prefs = {
+        **PREFS, "intercityMode": "bus", "tripEnd": "destination", "travelMode": "WALK",
+        "maxOneWayKm": 0.1, "startAt": "2026-11-23T13:30:00+07:00",
+    }
+    response = client.post("/api/analyze-and-plan", data={"preferences": json.dumps(prefs)})
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["preferences"]["origin"] == "TP.HCM"
+    assert plan["originPoint"]["id"] == plan["destinationPoint"]["id"] == "fixture:destination"
+    assert plan["totals"]["distanceKm"] < 110
+    day = plan["days"][0]
+    assert day["stops"][0]["leg"]["fromPlaceId"] == "fixture:destination"
+    assert day["stops"][0]["leg"]["departureTime"] >= prefs["startAt"]
+    assert day["returnLeg"]["toPlaceId"] == "fixture:destination"
+
+    revised = client.post("/api/replan", json={"plan": plan, "action": "set_mode", "travelMode": "TWO_WHEELER"})
+    assert revised.status_code == 200, revised.text
+    new_plan = revised.json()
+    assert new_plan["preferences"]["intercityMode"] == "bus"
+    assert new_plan["originPoint"]["id"] == "fixture:destination"
+    assert new_plan["days"][0]["stops"][0]["leg"]["mode"] == "TWO_WHEELER"
+
+
 def test_one_way_trip_keeps_vehicle_price_in_the_group_budget():
     prefs = {**PREFS, "tripEnd": "destination", "transport": {"method": "booked", "fareVnd": 340000, "extraVnd": 10000}}
     response = client.post("/api/trips/preview", json={"preferences": prefs, "placeIds": ["fixture:coffee"]})

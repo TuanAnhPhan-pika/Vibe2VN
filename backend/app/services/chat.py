@@ -1,18 +1,42 @@
 import re
 from datetime import datetime, timedelta
 from app.services.intent_parser import plain
-from app.schemas import ChatDraft, MustVisitTiming, PartyComposition, Preferences, Transport
+from app.schemas import ChatDraft, IntercityMode, MustVisitTiming, PartyComposition, Preferences, Transport, uses_intercity_transport
 from app.timezones import VN
 
 QUESTIONS = {
     "origin": ("Bạn xuất phát từ đâu? (ví dụ: TP.HCM, Hà Nội, Đà Nẵng)", ["TP.HCM", "Hà Nội", "Đà Nẵng"]),
     "region": ("Bạn muốn đi đâu chơi? (ví dụ: Đà Lạt, Vũng Tàu, Phú Quốc)", ["Đà Lạt", "Vũng Tàu", "Phú Quốc"]),
+    "intercityMode": ("Bạn sẽ đi từ điểm xuất phát đến điểm đến bằng gì?", ["Máy bay", "Tàu hỏa", "Xe khách", "Tàu cao tốc / phà", "Tự lái / đi phượt"]),
     "startAt": ("Bạn dự kiến khởi hành ngày nào?", ["Ngày mai 07:00", "Cuối tuần này 07:00", "Bỏ qua"]),
     "days": ("Chuyến đi mấy ngày?", ["1 ngày", "2 ngày", "3 ngày"]),
     "travelMode": ("Bạn đi bằng phương tiện gì?", ["Ô tô", "Xe máy", "Bỏ qua"]),
     "budgetVnd": ("Ngân sách dự kiến cho cả đoàn khoảng bao nhiêu?", ["2 triệu", "5 triệu", "10 triệu", "Bỏ qua"]),
     "travelers": ("Đoàn mình có bao nhiêu người (có trẻ em hay người lớn tuổi không)?", ["2 người lớn", "4 người lớn", "Bỏ qua"]),
 }
+
+_INTERCITY_TERMS: dict[IntercityMode, str] = {
+    "flight": r"\b(?:may bay|chuyen bay|bay den|bay toi)\b",
+    "train": r"\b(?:tau hoa|xe lua|duong sat)\b",
+    "bus": r"\b(?:xe khach|limousine|xe giuong nam)\b",
+    "ferry": r"\b(?:tau cao toc|pha|tau thuy)\b",
+}
+_CLOCK = re.compile(r"(?<!\d)(\d{1,2})(?::(\d{2})\b|h(\d{2})?\b)")
+
+
+def _intercity_from_text(text: str) -> IntercityMode | None:
+    return next((mode for mode, pattern in _INTERCITY_TERMS.items() if re.search(pattern, text)), None)
+
+
+def trip_question(field: str, draft: ChatDraft) -> tuple[str, list[str]]:
+    if uses_intercity_transport(draft.intercityMode):
+        if field == "startAt":
+            return ("Bạn muốn bắt đầu tham quan tại điểm đến vào ngày giờ nào? Nhập giờ sau khi đã đến nơi, ví dụ ngày mai 13:30.", [])
+        if field == "travelMode":
+            return ("Khi tới nơi, bạn sẽ đi tham quan bằng phương tiện gì?", ["Ô tô", "Xe máy", "Đi bộ"])
+        if field == "budgetVnd":
+            return ("Ngân sách tham quan tại điểm đến cho cả đoàn khoảng bao nhiêu, tính riêng với vé chặng đến?", QUESTIONS[field][1])
+    return QUESTIONS.get(field, ("Hãy nhập mong muốn ngắn gọn.", []))
 
 
 def _parse_timing_answer(message: str, max_days: int = 5) -> MustVisitTiming | None:
@@ -205,8 +229,11 @@ def next_field(draft):
 def parse_date(text):
     normalized = plain(text)
     now = datetime.now(VN)
-    clock = re.search(r"(\d{1,2})[:h](\d{2})", normalized)
-    hour, minute = (int(clock[1]), int(clock[2])) if clock else (7, 0)
+    if re.match(r"^\d{4}-\d{2}-\d{2}(?:[T ]|$)", text):
+        value = datetime.fromisoformat(text)
+        return (value.replace(tzinfo=VN) if value.utcoffset() is None else value.astimezone(VN)).isoformat()
+    clock = _CLOCK.search(normalized)
+    hour, minute = (int(clock[1]), int(clock[2] or clock[3] or 0)) if clock else (7, 0)
     if "ngay mai" in normalized:
         return (now + timedelta(days=1)).replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
     if "cuoi tuan" in normalized:
@@ -275,7 +302,7 @@ def _extract_vibe_mode(text: str) -> str | None:
 
 def _apply_multi_fields(message: str, text: str, draft: ChatDraft) -> list[str]:
     updated: list[str] = []
-    if m := re.search(r"(?:tu|xuat phat tu)\s+([a-zA-ZÀ-ỹ0-9.\s]{2,40}?)(?:\s+(?:di|den|toi|sang)\s+([a-zA-ZÀ-ỹ0-9.\s]{2,40}?))(?=\s+\d|\s*,|\s*\n|\s+bang|\s+ngay|\s+toi|\s+thich|$)", message, re.IGNORECASE):
+    if m := re.search(r"(?:từ|tu|xuất phát từ|xuat phat tu)\s+([a-zA-ZÀ-ỹ0-9.\s]{2,40}?)(?:\s+(?:đi|di|đến|den|tới|toi|sang)\s+([a-zA-ZÀ-ỹ0-9.\s]{2,40}?))(?=\s+\d|\s*[,;]|\s*\n|\s+(?:bằng|bang|ngày|ngay|tôi|toi|thích|thich)\b|$)", message, re.IGNORECASE):
         draft.origin = m[1].strip(" ,.\n")
         draft.region = m[2].strip(" ,.\n")
         draft.maxOneWayKm = None
@@ -306,6 +333,12 @@ def _apply_multi_fields(message: str, text: str, draft: ChatDraft) -> list[str]:
                 draft.region = m_line
                 draft.maxOneWayKm = None
                 updated.append("region")
+    if (intercity := _intercity_from_text(text)) and draft.origin and draft.region:
+        if not uses_intercity_transport(draft.intercityMode):
+            draft.startAt = None
+        draft.intercityMode = intercity
+        draft.maxOneWayKm = None
+        updated.append("intercityMode")
     if m := re.search(r"(\d+)\s*ngay\b", text):
         days = int(m[1])
         if 1 <= days <= 5:
@@ -381,7 +414,7 @@ def _apply_multi_fields(message: str, text: str, draft: ChatDraft) -> list[str]:
         updated.append("travelMode")
     if any(w in text for w in ("thue xe tu lai", "thue tu lai")):
         draft.transport = Transport(method="rental")
-    elif any(w in text for w in ("dat xe", "taxi", "xe khach", "limousine", "may bay")):
+    elif any(w in text for w in ("dat xe", "taxi")):
         draft.transport = Transport(method="booked")
     if budget := _extract_budget(text):
         draft.budgetVnd = budget
@@ -395,7 +428,8 @@ def _apply_multi_fields(message: str, text: str, draft: ChatDraft) -> list[str]:
     if vm := _extract_vibe_mode(text):
         draft.vibeMode = vm
         updated.append("vibeMode")
-    if any(k in text for k in ("ngay mai", "cuoi tuan")) or re.search(r"(?:ngay\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?", message):
+    date_mentioned = any(k in text for k in ("ngay mai", "cuoi tuan")) or re.search(r"(?:ngay\s+)?\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?", message)
+    if date_mentioned and (not uses_intercity_transport(draft.intercityMode) or ("bat dau tham quan" in text and _CLOCK.search(text))):
         try:
             draft.startAt = parse_date(message)
             updated.append("startAt")
@@ -409,6 +443,7 @@ def _apply_multi_fields(message: str, text: str, draft: ChatDraft) -> list[str]:
 
 def chat(request):
     draft = request.draft.model_copy(deep=True)
+    legacy_transport = "intercityMode" not in request.draft.model_fields_set
     message, text = request.message.strip(), plain(request.message)
     mode = next((v for words, v in [(("xe may", "motorbike"), "TWO_WHEELER"), (("o to", "xe hoi", "car"), "DRIVE"), (("di bo", "walk"), "WALK")] if any(w in text for w in words)), None)
     if request.hasPlan:
@@ -468,8 +503,20 @@ def chat(request):
                     and any(k in text for k in ("tu ", "ngay", "dem", "xe may", "o to", "trieu", "thich", "muon", "nguoi lon", "tre em", "nguoi gia", "kinh phi"))
                 )
             )
-            if re.match(r"^(?:bo qua|dung mac dinh|mac dinh)$", text):
+            if field == "intercityMode":
+                intercity = _intercity_from_text(text) or (
+                    "self_drive" if re.search(r"\b(?:tu lai|di phuot|tu tuc|bo qua|xe rieng|xe may|o to)\b", text) else None
+                )
+                if intercity is None:
+                    raise ValueError()
+                if uses_intercity_transport(draft.intercityMode) != uses_intercity_transport(intercity):
+                    draft.startAt = None
+                draft.intercityMode = intercity
+                draft.maxOneWayKm = None
+            elif re.match(r"^(?:bo qua|dung mac dinh|mac dinh)$", text):
                 if field == "startAt":
+                    if uses_intercity_transport(draft.intercityMode):
+                        raise ValueError()
                     draft.startAt = parse_date("ngày mai 07:00")
                 elif field == "days":
                     draft.days = 2
@@ -488,6 +535,10 @@ def chat(request):
                 if m_origin:
                     draft.origin = m_origin.group(1).strip()
                     draft.maxOneWayKm = None
+            elif field == "startAt" and uses_intercity_transport(draft.intercityMode):
+                if not _CLOCK.search(text):
+                    raise ValueError()
+                draft.startAt = parse_date(message)
             elif is_multi and (multi_hits := _apply_multi_fields(message, text, draft)):
                 _ = multi_hits
             elif field in ("origin", "region"):
@@ -554,13 +605,15 @@ def chat(request):
                 "suggestions": ["Tự động (linh hoạt)", "Buổi sáng", "Buổi trưa", "Buổi chiều", "Buổi tối"],
                 "readyToPlan": False,
             }
-        question, suggestions = QUESTIONS.get(field, ("Hãy nhập mong muốn ngắn gọn.", []))
+        question, suggestions = trip_question(field or "", draft)
         return {"reply": f"Mình chưa đọc được giá trị phù hợp. {question}", "draft": request.draft.model_dump(), "nextField": field, "suggestions": suggestions, "readyToPlan": False}
     ISLAND_REGIONS = ("phu quoc", "con dao", "ly son", "cat ba", "nam du", "phu quy")
     island_note = ""
     island_suggestion: list[str] = []
     if (
-        draft.origin
+        legacy_transport
+        and not uses_intercity_transport(draft.intercityMode)
+        and draft.origin
         and draft.region
         and plain(draft.origin) != plain(draft.region)
         and any(k in plain(draft.region) for k in ISLAND_REGIONS)
@@ -576,7 +629,7 @@ def chat(request):
         draft.transport = Transport(method="self")
     field = next_field(draft)
     if field:
-        question, suggestions = QUESTIONS[field]
+        question, suggestions = trip_question(field, draft)
         merged_suggestions = [*island_suggestion, *[s for s in suggestions if s not in island_suggestion]]
         return {"reply": f"{island_note}{question}", "draft": draft.model_dump(), "nextField": field, "suggestions": merged_suggestions, "readyToPlan": False}
     if pending_place := _next_unasked_must_visit(draft):

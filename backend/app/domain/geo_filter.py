@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from app.domain.route_opening_check import usable_leg
 from app.config import Settings
 from app.errors import PlannerError
-from app.schemas import Location, Place, Preferences, RouteMatrix, TripDistance, TripPoint
+from app.schemas import Location, Place, Preferences, RouteMatrix, TripDistance, TripPoint, uses_intercity_transport
 
 ROAD_FILTER_LABELS = {
     "BUSINESS_NOT_OPERATIONAL": "địa điểm đã đóng cửa hoặc ngừng hoạt động",
@@ -23,7 +23,7 @@ class GeoOrigin:
 class TripRoute:
     origin: TripPoint
     destination: TripPoint
-    distance: TripDistance
+    distance: TripDistance | None
 
 
 def require_maps(settings: Settings):
@@ -52,6 +52,9 @@ class GeoFilter:
         self.routes = routes
 
     async def resolve_origin(self, prefs: Preferences, *, qualified: bool = True) -> GeoOrigin:
+        if uses_intercity_transport(prefs.intercityMode):
+            destination = await self.resolve_destination(prefs)
+            return GeoOrigin(destination.id, destination.location)
         if self.settings.demo_provider:
             self.demo.validate_context(prefs)
             return GeoOrigin(self.demo.origin_id, None)
@@ -60,7 +63,19 @@ class GeoFilter:
         origin = (await self.places.resolve(query, prefs))[0]
         return GeoOrigin(origin.canonicalId, origin.location)
 
+    async def resolve_destination(self, prefs: Preferences) -> TripPoint:
+        if self.settings.demo_provider:
+            self.demo.validate_context(prefs)
+            return TripPoint(id=self.demo.destination_id, name=prefs.region, location=Location(lat=10.3459, lng=107.0831))
+        require_maps(self.settings)
+        query = f"{prefs.region}, Việt Nam" if self.settings.map_provider == "google" else prefs.region
+        place = (await self.places.resolve(query, prefs))[0]
+        return TripPoint(id=place.canonicalId, name=prefs.region, location=place.location)
+
     async def resolve_trip(self, prefs: Preferences) -> TripRoute:
+        if uses_intercity_transport(prefs.intercityMode):
+            destination = await self.resolve_destination(prefs)
+            return TripRoute(destination, destination, None)
         if self.settings.demo_provider:
             self.demo.validate_context(prefs)
             origin = TripPoint(id=self.demo.origin_id, name=prefs.origin, location=Location(lat=10.7769, lng=106.7009))
@@ -106,6 +121,8 @@ def filter_by_road(
     *, destination_id: str | None = None,
 ) -> tuple[list[Place], list[str]]:
     valid, warnings = [], []
+    intercity = uses_intercity_transport(prefs.intercityMode)
+    limit = prefs.road_limit_meters
     for place in candidates:
         leg = matrix.get((origin_id, place.canonicalId))
         reason = None
@@ -114,13 +131,13 @@ def filter_by_road(
             reason = "BUSINESS_NOT_OPERATIONAL"
         elif not leg or leg.routeStatus != "OK" or leg.distanceMeters is None or leg.durationSeconds is None or leg.mode != prefs.travelMode:
             reason = "NO_ROUTE"
-        elif leg.distanceMeters > prefs.maxOneWayKm * 1000:
+        elif limit is not None and leg.distanceMeters > limit:
             reason = "OUTSIDE_MAX_KM"
         if reason:
             if place.canonicalId in locked:
                 hints = {
                     "OUTSIDE_MAX_KM": "Bấm Sửa điều kiện để tăng giới hạn quãng đường một chiều (km) hoặc bỏ khóa điểm này.",
-                    "NO_ROUTE": "Bấm Sửa điều kiện để đổi phương tiện (ví dụ sang Ô tô hoặc Xe máy) hoặc đổi điểm xuất phát gần điểm đến hơn.",
+                    "NO_ROUTE": "Bấm Sửa điều kiện để đổi phương tiện tham quan." if intercity else "Bấm Sửa điều kiện để đổi phương tiện (ví dụ sang Ô tô hoặc Xe máy) hoặc đổi điểm xuất phát gần điểm đến hơn.",
                     "BUSINESS_NOT_OPERATIONAL": "Địa điểm này hiện đã đóng cửa hoặc ngừng hoạt động; hãy bấm Sửa điều kiện để bỏ khóa và chọn điểm khác.",
                 }
                 raise PlannerError(
