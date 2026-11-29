@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import type { Draft, IntercityMode, Mode, PaceMode, SessionName, Transport, TripEnd, VibeMode } from '../types'
-import { formatEndHour, intercityModeName, km, maxRoadKm, usesIntercityTransport, weightKeys, weightLabels } from '../state'
+import type { Draft, Mode, PaceMode, SessionName, Transport, TripEnd, VibeMode } from '../types'
+import { formatEndHour, intercityModeName, km, maxRoadKm, plansAtDestination, usesIntercityTransport, weightKeys, weightLabels } from '../state'
 import { useTripDistance } from '../useTripDistance'
 import { IntercityBooking } from './IntercityBooking'
 
@@ -15,7 +15,8 @@ type Props = { value: Draft; onSave: (value: Draft) => void; disabled: boolean }
 export function Preferences({ value, onSave, disabled }: Props) {
   const [draft, setDraft] = useState(value)
   const [error, setError] = useState('')
-  const intercity = usesIntercityTransport(draft.intercityMode)
+  const localPlan = plansAtDestination(draft.intercityMode)
+  const bookedIntercity = usesIntercityTransport(draft.intercityMode)
   const range = useTripDistance(draft)
   const pricedTransport = draft.travelMode !== 'WALK' && draft.transport && draft.transport.method !== 'self' ? draft.transport : null
   const set = <K extends keyof Draft>(key: K, val: Draft[K]) => setDraft(prev => ({ ...prev, [key]: val }))
@@ -48,29 +49,29 @@ export function Preferences({ value, onSave, disabled }: Props) {
     <div className="form-grid">
       <label>Điểm xuất phát<input maxLength={200} value={draft.origin ?? ''} onChange={e => routeText('origin', e.target.value)} placeholder="TP.HCM" /></label>
       <label>Điểm đến<input maxLength={200} value={draft.region ?? ''} onChange={e => routeText('region', e.target.value)} placeholder="Đà Lạt" /></label>
-      <label className="wide">Phương tiện đến điểm đến
-        <select value={draft.intercityMode ?? ''} onChange={e => {
-          const mode = (e.target.value || null) as IntercityMode | null
+      <label className="wide">Phương tiện chặng đến (tùy chọn)
+        <select value={draft.intercityMode ?? 'self_drive'} onChange={e => {
+          const mode = e.target.value as NonNullable<Draft['intercityMode']>
           setDraft(prev => ({
             ...prev, intercityMode: mode, maxOneWayKm: null,
-            startAt: usesIntercityTransport(prev.intercityMode) === usesIntercityTransport(mode) ? prev.startAt : null,
-            tripEnd: usesIntercityTransport(mode) ? 'origin' : 'destination',
+            startAt: plansAtDestination(prev.intercityMode) === plansAtDestination(mode) ? prev.startAt : null,
+            tripEnd: plansAtDestination(mode) ? 'origin' : 'destination',
           }))
           setError('')
         }}>
-          <option value="">Chưa chọn</option>
+          <option value="unspecified">Chưa chọn · Lập lịch tại điểm đến</option>
           {Object.entries(intercityModeName).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
         </select>
       </label>
-      {intercity && <div className="wide"><IntercityBooking {...draft} /></div>}
-      <label className={intercity ? 'wide' : undefined}>{intercity ? 'Ngày và giờ bắt đầu tham quan' : 'Ngày và giờ khởi hành'}
+      {bookedIntercity && <div className="wide"><IntercityBooking {...draft} /></div>}
+      <label className={localPlan ? 'wide' : undefined}>{localPlan ? 'Ngày và giờ bắt đầu tham quan' : 'Ngày và giờ khởi hành'}
         <input type="datetime-local" value={draft.startAt?.slice(0, 16) ?? ''} onChange={e => set('startAt', e.target.value ? `${e.target.value}:00+07:00` : null)} />
-        {intercity && <span className="muted">Chọn thời điểm sau khi đã tới nơi và sẵn sàng đi tham quan.</span>}
+        {bookedIntercity && <span className="muted">Chọn thời điểm sau khi đã tới nơi và sẵn sàng đi tham quan.</span>}
       </label>
-      {!intercity && <label>Kết thúc chuyến đi<select value={draft.tripEnd} onChange={e => set('tripEnd', e.target.value as TripEnd)}>
+      {!localPlan && <label>Kết thúc chuyến đi<select value={draft.tripEnd} onChange={e => set('tripEnd', e.target.value as TripEnd)}>
         <option value="destination">Ở lại điểm đến</option><option value="origin">Quay về điểm xuất phát mỗi ngày</option>
       </select></label>}
-      <label>{intercity ? 'Phương tiện tham quan tại điểm đến' : 'Phương tiện tự đi'}<select value={draft.travelMode ?? ''} onChange={e => {
+      <label>{localPlan ? 'Phương tiện tham quan tại điểm đến' : 'Phương tiện tự đi'}<select value={draft.travelMode ?? ''} onChange={e => {
         const mode = (e.target.value || null) as Mode | null
         setDraft(prev => ({ ...prev, travelMode: mode, maxOneWayKm: null, transport: null }))
       }}><option value="">Chưa chọn</option><option value="DRIVE">Ô tô</option><option value="TWO_WHEELER">Xe máy</option><option value="WALK">Đi bộ</option></select></label>
@@ -93,7 +94,7 @@ export function Preferences({ value, onSave, disabled }: Props) {
         </div>
       </fieldset>}
       {number('days', 'Số ngày', 1, 5)}{number('travelers', 'Số người', 1, 20)}
-      {draft.intercityMode === 'self_drive' && <div className="wide road-limit">
+      {!localPlan && <div className="wide road-limit">
         <label>Giới hạn đường một chiều (km, tùy chọn)<input type="number" min={Math.max(0.1, range.minimum ?? 0)} max={maxRoadKm} step="any"
           placeholder="Tự động (1500 km)" value={draft.maxOneWayKm ?? ''} onChange={e => set('maxOneWayKm', e.target.value === '' ? null : e.target.valueAsNumber)} /></label>
         <p className="muted" aria-live="polite">{range.pending ? 'Đang đo tuyến đường đến đích…' : range.error || (range.minimum === null
@@ -103,7 +104,7 @@ export function Preferences({ value, onSave, disabled }: Props) {
         {!!range.suggestions.length && <div className="suggestions">{range.suggestions.map(value =>
           <button type="button" aria-pressed={draft.maxOneWayKm === value} key={value} onClick={() => { set('maxOneWayKm', value); setError('') }}>{value} km</button>)}</div>}
       </div>}
-      {number('budgetVnd', intercity ? 'Ngân sách tham quan cả nhóm (VND, chưa gồm vé chặng đến)' : 'Ngân sách cả nhóm (VND)', 1, 1000000000)}
+      {number('budgetVnd', bookedIntercity ? 'Ngân sách tham quan cả nhóm (VND, chưa gồm vé chặng đến)' : 'Ngân sách cả nhóm (VND)', 1, 1000000000)}
       <label>Giờ kết thúc mỗi ngày<select value={draft.dayEndHour} onChange={e => set('dayEndHour', Number(e.target.value))}>{Array.from({ length: 15 }, (_, i) => i + 12).map(h => <option key={h} value={h}>{formatEndHour(h)}</option>)}</select></label>
       <label>Mức độ bám theo video<select value={draft.vibeMode} onChange={e => set('vibeMode', e.target.value as VibeMode)}>
         <option value="balanced">Cân bằng · Video + gợi ý hợp giờ</option>

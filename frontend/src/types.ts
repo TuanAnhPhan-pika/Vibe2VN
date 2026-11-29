@@ -17,7 +17,7 @@ export type TripDistance = { distanceMeters: number; durationSeconds: number; so
 export type Weights = { vibe: number; price: number; reviews: number; proximity: number }
 export type Draft = {
   origin: string | null; region: string | null; startAt: string | null; days: number | null;
-  intercityMode: IntercityMode | null;
+  intercityMode: IntercityMode | 'unspecified' | null;
   travelMode: Mode | null; maxOneWayKm: number | null; budgetVnd: number | null; travelers: number | null;
   partyComposition?: PartyComposition | null; pace?: PaceMode; stopsPerDay?: (number | null)[] | null;
   activeSessions?: SessionName[]; dietaryConstraints?: string[]; accessibilityNotes?: string[];
@@ -25,7 +25,7 @@ export type Draft = {
   wishes: string; mustVisit: string[]; mustVisitTimings?: Record<string, MustVisitTiming>; avoid: string[]; budgetHard: boolean; weights: Weights;
   useDemoVideo: boolean; dayEndHour: number; vibeMode: VibeMode;
 }
-export type Preferences = { [K in keyof Draft]: K extends 'transport' | 'partyComposition' | 'stopsPerDay' | 'mustVisitTimings' ? Draft[K] : NonNullable<Draft[K]> }
+export type Preferences = { [K in keyof Draft]: K extends 'intercityMode' | 'transport' | 'partyComposition' | 'stopsPerDay' | 'mustVisitTimings' ? Draft[K] : NonNullable<Draft[K]> }
 export type Source = { provider: string; fetchedAt: string; status: string; attribution: string; url: string | null }
 export type Attribution = { displayName?: string; uri?: string; photoUri?: string }
 export type VideoActivity = { name: string; startSeconds: number; endSeconds: number; features: string[]; tags: string[] }

@@ -1,4 +1,5 @@
 import json
+import pytest
 from fastapi.testclient import TestClient
 from app.main import app
 
@@ -57,9 +58,8 @@ def test_chat_confirms_intercity_mode_and_local_start_time():
         return data
 
     route = reply("Phú Quốc", "region")
-    assert route["nextField"] == "intercityMode"
-    assert "Máy bay" in route["suggestions"]
-    assert "Tự lái / đi phượt" in route["suggestions"]
+    assert route["nextField"] == "startAt"
+    assert draft["intercityMode"] == "unspecified"
     flight = reply("Máy bay", "intercityMode")
     assert flight["nextField"] == "startAt"
     assert "bắt đầu tham quan" in flight["reply"]
@@ -76,10 +76,26 @@ def test_chat_confirms_intercity_mode_and_local_start_time():
     assert draft["intercityMode"] == "flight" and draft["travelMode"] == "TWO_WHEELER"
     assert draft["transport"]["method"] == "self"
 
+    skipped = reply("Chưa chọn", "intercityMode")
+    assert skipped["nextField"] == "budgetVnd"
+    assert draft["intercityMode"] == "unspecified"
+    assert draft["startAt"].endswith("T13:30:00+07:00")
+    reply("2 triệu", "budgetVnd")
+    assert reply("2 người", "travelers")["readyToPlan"]
 
-def test_intercity_plan_and_replan_route_only_at_destination():
+    explicit = client.post("/api/chat", json={
+        "message": "Phú Quốc bằng máy bay", "field": "region",
+        "draft": {"origin": "TP.HCM", "intercityMode": "unspecified"},
+    }).json()
+    assert explicit["draft"]["region"] == "Phú Quốc"
+    assert explicit["draft"]["intercityMode"] == "flight"
+    assert explicit["nextField"] == "startAt"
+
+
+@pytest.mark.parametrize("intercity_mode", ["bus", "unspecified"])
+def test_intercity_plan_and_replan_route_only_at_destination(intercity_mode):
     prefs = {
-        **PREFS, "intercityMode": "bus", "tripEnd": "destination", "travelMode": "WALK",
+        **PREFS, "intercityMode": intercity_mode, "tripEnd": "destination", "travelMode": "WALK",
         "maxOneWayKm": 0.1, "startAt": "2026-11-23T13:30:00+07:00",
     }
     response = client.post("/api/analyze-and-plan", data={"preferences": json.dumps(prefs)})
@@ -96,7 +112,7 @@ def test_intercity_plan_and_replan_route_only_at_destination():
     revised = client.post("/api/replan", json={"plan": plan, "action": "set_mode", "travelMode": "TWO_WHEELER"})
     assert revised.status_code == 200, revised.text
     new_plan = revised.json()
-    assert new_plan["preferences"]["intercityMode"] == "bus"
+    assert new_plan["preferences"]["intercityMode"] == intercity_mode
     assert new_plan["originPoint"]["id"] == "fixture:destination"
     assert new_plan["days"][0]["stops"][0]["leg"]["mode"] == "TWO_WHEELER"
 

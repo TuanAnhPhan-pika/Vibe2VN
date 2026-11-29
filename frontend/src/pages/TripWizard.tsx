@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CircleHelp, FileVideo, Link2, MapPin, Paperclip, Plus, Send, Settings2, Upload, X, Compass, CalendarDays, Car, Wallet, Users, LoaderCircle, RefreshCw, Download, History } from 'lucide-react'
 import type { Draft, Message, Plan, Preferences as PreferenceValues, Providers, ChatField, ReplanAction } from '../types'
 import { api, ApiError } from '../api/client'
-import { emptyDraft, sampleDraft, ready, nextDraftField, intercityModeName, usesIntercityTransport, modeName, transportName, date, money, km, maxRoadKm } from '../state'
+import { emptyDraft, sampleDraft, ready, nextDraftField, intercityModeName, plansAtDestination, usesIntercityTransport, modeName, transportName, date, money, km, maxRoadKm } from '../state'
 import { Preferences } from '../components/Preferences'
 import { IntercityBooking } from '../components/IntercityBooking'
 import { Modal } from '../components/Modal'
@@ -182,7 +182,7 @@ export default function TripWizard() {
   const retryAction = useRef<(() => void) | null>(null)
   const lastPlan = versions.at(-1)
   const activePlan = viewVersion ?? lastPlan
-  const intercity = usesIntercityTransport(draft.intercityMode)
+  const localPlan = plansAtDestination(draft.intercityMode)
   const youtubeAvailable = status?.providers.some(provider => provider.provider === 'youtube' && provider.status === 'available')
   const sourcePlatform = detectVideoPlatform(sourceLink)
   const linkPreviewPlatform = detectVideoPlatform(linkInput.trim())
@@ -205,8 +205,7 @@ export default function TripWizard() {
   const sourceLabel = statusError ? 'Chưa kết nối backend' : !status ? 'Đang kiểm tra kết nối' : status.demo ? 'Chế độ mẫu · MOCK' : 'Nguồn API · xem trạng thái'
   const conflicts = placeConflicts(error)
   const routeRange = useTripDistance(draft, field === 'maxOneWayKm' && !modal)
-  const visibleSuggestions = field === 'intercityMode' ? Object.values(intercityModeName)
-    : field === 'maxOneWayKm' ? routeRange.suggestions.map(value => value + ' km') : suggestions
+  const visibleSuggestions = field === 'maxOneWayKm' ? routeRange.suggestions.map(value => value + ' km') : suggestions
 
   function add(role: Message['role'], text: string, plan?: Plan) {
     setMessages(prev => [...prev, { id: crypto.randomUUID(), role, text, plan }])
@@ -247,13 +246,14 @@ export default function TripWizard() {
     if (!lastPlan) return
     void run(async signal => { acceptPlan(await api.replan(lastPlan, action, signal)) }, 'Đang kiểm tra lại tuyến đường và giờ mở cửa…', () => replan(action))
   }
-  function send(text = input, echo = true) {
+  function send(text = input, echo = true, fieldOverride?: 'intercityMode') {
     if (!text.trim() || busy || active.current) return
     if (/^https?:\/\/\S+$/i.test(text.trim())) {
       if (attachLink(text)) setInput('')
       return
     }
-    if (!lastPlan && field === 'maxOneWayKm') {
+    const currentField = fieldOverride ?? field
+    if (!lastPlan && currentField === 'maxOneWayKm') {
       const entered = Number(text.trim().replace(/\s*km$/i, '').replace(',', '.'))
       if (routeRange.minimum === null) {
         setError(new ApiError('Cần đo được tuyến đến đích trước khi chọn giới hạn km.'))
@@ -270,11 +270,20 @@ export default function TripWizard() {
       const planSummary = lastPlan
         ? `${lastPlan.preferences.origin} -> ${lastPlan.preferences.region}, ${lastPlan.preferences.days} ngày, điểm: ${lastPlan.days.flatMap(d => d.stops.map(s => s.place.name)).slice(0, 12).join(', ')}`.slice(0, 800)
         : undefined
-      const reply = await api.chat(text.trim(), draft, field, !!lastPlan && (field === null || completeDraft !== null), signal, history, planSummary)
+      const reply = await api.chat(text.trim(), draft, currentField, !!lastPlan && (currentField === null || completeDraft !== null), signal, history, planSummary)
       setDraft(reply.draft); setField(reply.nextField); setSuggestions(reply.suggestions)
-      if (!reply.readyToPlan) add('assistant', reply.reply)
+      const questionChanged = reply.nextField !== field || plansAtDestination(reply.draft.intercityMode) !== localPlan
+      if (!reply.readyToPlan && (!fieldOverride || questionChanged)) add('assistant', reply.reply)
       if (reply.replanAction && lastPlan) acceptPlan(await api.replan(lastPlan, reply.replanAction, signal))
-    }, 'Đang đọc mong muốn của bạn…', () => send(text, false))
+    }, 'Đang đọc mong muốn của bạn…', () => send(text, false, fieldOverride))
+  }
+  function chooseIntercityMode(label: string, button: HTMLButtonElement) {
+    const options = button.closest('details')
+    if (options) {
+      options.open = false
+      options.querySelector('summary')?.focus()
+    }
+    send(label, false, 'intercityMode')
   }
   function useSample() {
     const sample = sampleDraft(); setDraft(sample); setField(null); setVideo(null); setSourceLink('')
@@ -326,9 +335,8 @@ export default function TripWizard() {
   }
   const facts = [
     { icon: MapPin, label: 'Xuất phát', value: draft.origin }, { icon: Compass, label: 'Điểm đến', value: draft.region },
-    { icon: Car, label: 'Chặng đến', value: draft.intercityMode ? intercityModeName[draft.intercityMode] : null },
-    { icon: CalendarDays, label: intercity ? 'Bắt đầu tham quan' : 'Khởi hành', value: draft.startAt ? date(draft.startAt) + ' · ' + new Date(draft.startAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' }) : null },
-    { icon: Car, label: intercity ? 'Đi tham quan' : 'Phương tiện', value: draft.travelMode ? modeName[draft.travelMode] : null },
+    { icon: CalendarDays, label: localPlan ? 'Bắt đầu tham quan' : 'Khởi hành', value: draft.startAt ? date(draft.startAt) + ' · ' + new Date(draft.startAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' }) : null },
+    { icon: Car, label: localPlan ? 'Đi tham quan' : 'Phương tiện', value: draft.travelMode ? modeName[draft.travelMode] : null },
     { icon: Wallet, label: 'Ngân sách cả nhóm', value: draft.budgetVnd ? money(draft.budgetVnd) : null },
     { icon: Users, label: 'Số người / số ngày', value: draft.travelers && draft.days ? `${draft.travelers} người · ${draft.days} ngày` : null },
   ]
@@ -336,19 +344,19 @@ export default function TripWizard() {
   function savePreferences(value: Draft) {
     setDraft(value); setModal(null)
     const missing = nextDraftField(value)
-    const arrivesSeparately = usesIntercityTransport(value.intercityMode)
+    const arrivesSeparately = plansAtDestination(value.intercityMode)
+    const bookingMode = usesIntercityTransport(value.intercityMode)
     setField(missing)
     const missingPrompt: Partial<Record<NonNullable<ChatField>, { text: string; chips: string[] }>> = {
       origin: { text: 'Bạn muốn xuất phát từ đâu?', chips: ['TP.HCM', 'Hà Nội', 'Đà Nẵng'] },
       region: { text: 'Bạn muốn đi du lịch ở đâu?', chips: ['Đà Lạt', 'Vũng Tàu', 'Phú Quốc', 'Huế'] },
-      intercityMode: { text: 'Bạn sẽ đi từ điểm xuất phát đến điểm đến bằng gì?', chips: Object.values(intercityModeName) },
       startAt: arrivesSeparately
-        ? { text: 'Bạn muốn bắt đầu tham quan tại điểm đến vào ngày giờ nào? Ví dụ ngày mai 13:30.', chips: [] }
+        ? { text: 'Bạn muốn bắt đầu tham quan tại điểm đến vào ngày giờ nào?', chips: bookingMode ? [] : ['Ngày mai 07:00', 'Cuối tuần này 07:00'] }
         : { text: 'Bạn dự kiến khởi hành ngày nào?', chips: ['Ngày mai 07:00', 'Cuối tuần này 07:00'] },
       travelMode: { text: arrivesSeparately ? 'Khi tới nơi, bạn sẽ đi tham quan bằng phương tiện gì?' : 'Bạn dự định di chuyển bằng phương tiện gì?', chips: ['Ô tô', 'Xe máy', 'Đi bộ'] },
       transport: { text: 'Bạn đi xe theo cách nào?', chips: Object.values(transportName) },
       days: { text: 'Bạn dự định đi mấy ngày?', chips: ['1 ngày', '2 ngày', '3 ngày'] },
-      budgetVnd: { text: arrivesSeparately ? 'Ngân sách tham quan cả nhóm khoảng bao nhiêu, tính riêng với vé chặng đến?' : 'Ngân sách dự kiến cho cả nhóm khoảng bao nhiêu?', chips: ['2 triệu', '5 triệu', '10 triệu'] },
+      budgetVnd: { text: bookingMode ? 'Ngân sách tham quan cả nhóm khoảng bao nhiêu, tính riêng với vé chặng đến?' : 'Ngân sách dự kiến cho cả nhóm khoảng bao nhiêu?', chips: ['2 triệu', '5 triệu', '10 triệu'] },
       travelers: { text: 'Nhóm bạn đi mấy người?', chips: ['1 người', '2 người', '4 người'] },
     }
     const nextPrompt = missing ? missingPrompt[missing] : undefined
@@ -496,7 +504,21 @@ export default function TripWizard() {
             </div>}
           </div>
         </div>)}
-        {!lastPlan && <IntercityBooking {...draft} />}
+        {!lastPlan && draft.origin && draft.region && <>
+          <details className="intercity-options">
+            <summary>{usesIntercityTransport(draft.intercityMode) ? 'Đổi phương tiện chặng đến'
+              : draft.intercityMode === 'self_drive' ? 'Chặng đến · Tự lái / đi phượt' : 'Phương tiện chặng đến (tùy chọn)'}</summary>
+            <div className="suggestions intercity-choices">
+              {Object.entries(intercityModeName).map(([mode, label]) => <button type="button" key={mode}
+                aria-pressed={draft.intercityMode === mode} disabled={busy} onClick={e => chooseIntercityMode(label, e.currentTarget)}>
+                {label}
+              </button>)}
+              {draft.intercityMode && draft.intercityMode !== 'unspecified' &&
+                <button type="button" disabled={busy} onClick={e => chooseIntercityMode('Chưa chọn', e.currentTarget)}>Bỏ lựa chọn</button>}
+            </div>
+          </details>
+          <IntercityBooking {...draft} />
+        </>}
         {busy && <div className="busy" role="status"><LoaderCircle size={17} className="spinner" /><span>{busyText}</span></div>}
         {error && <div className="error-box" role="alert">
           <div className="error-box-head">
@@ -544,7 +566,7 @@ export default function TripWizard() {
             'Tuyến trực tiếp ' + km(routeRange.minimum) + ' km' + (routeRange.distance?.source === 'fixture' ? ' · MOCK' : '') + '.')}
           {routeRange.error && <button type="button" className="text-button" onClick={routeRange.retry}>Thử đo lại</button>}
         </div>}
-        {!busy && <div className={field === 'intercityMode' ? 'suggestions intercity-choices' : 'suggestions'}>{visibleSuggestions.map(s => <button key={s} onClick={() => {
+        {!busy && <div className="suggestions">{visibleSuggestions.map(s => <button key={s} onClick={() => {
           if (!lastPlan && field === null) setSuggestions(prev => prev.filter(item => item !== s))
           send(s)
         }}>{s}</button>)}

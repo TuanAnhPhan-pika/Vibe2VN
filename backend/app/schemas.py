@@ -3,14 +3,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Mode = Literal["DRIVE", "TWO_WHEELER", "WALK"]
-IntercityMode = Literal["self_drive", "flight", "train", "bus", "ferry"]
+IntercityMode = Literal["unspecified", "self_drive", "flight", "train", "bus", "ferry"]
 DataStatus = Literal["live", "partial", "fixture"]
 TripEnd = Literal["origin", "destination"]
 VibeMode = Literal["strict", "balanced", "flexible"]
 MAX_ROAD_KM = 3000
 
 
-def uses_intercity_transport(mode: IntercityMode | None) -> bool:
+def plans_at_destination(mode: IntercityMode | None) -> bool:
     return mode is not None and mode != "self_drive"
 
 
@@ -112,11 +112,11 @@ class Preferences(Schema):
 
     @property
     def road_limit_meters(self) -> float | None:
-        return None if uses_intercity_transport(self.intercityMode) else self.maxOneWayKm * 1000
+        return None if plans_at_destination(self.intercityMode) else self.maxOneWayKm * 1000
 
     @model_validator(mode="after")
     def keep_intercity_itinerary_at_destination(self):
-        if uses_intercity_transport(self.intercityMode):
+        if plans_at_destination(self.intercityMode):
             self.tripEnd = "origin"
         return self
 
@@ -522,6 +522,11 @@ class ChatDraft(Schema):
     useDemoVideo: bool = False
     dayEndHour: int = Field(default=22, ge=12, le=26)
     vibeMode: VibeMode = "balanced"
+
+    @field_validator("intercityMode", mode="before")
+    @classmethod
+    def default_unselected_mode(cls, value):
+        return "unspecified" if value is None else value
 
     @field_validator("dietaryConstraints", "accessibilityNotes")
     @classmethod

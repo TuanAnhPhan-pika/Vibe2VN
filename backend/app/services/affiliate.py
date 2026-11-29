@@ -15,7 +15,7 @@ from app.schemas import (
     Preferences,
     StaySuggestion,
     TimelineBookingMilestone,
-    uses_intercity_transport,
+    plans_at_destination,
 )
 
 _ISLAND_HINTS = ("phu quoc", "con dao", "ly son", "phu quy", "cat ba", "nam du")
@@ -276,7 +276,7 @@ async def search_stay_suggestions(
     days: list | None = None,
 ) -> list[StaySuggestion]:
     """Search real accommodations matching the trip's luxury tier, varying per overnight night."""
-    staying_at_destination = prefs.tripEnd == "destination" or uses_intercity_transport(prefs.intercityMode)
+    staying_at_destination = prefs.tripEnd == "destination" or plans_at_destination(prefs.intercityMode)
     if prefs.days <= 1 and not staying_at_destination:
         return []
 

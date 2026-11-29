@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from app.domain.route_opening_check import usable_leg
 from app.config import Settings
 from app.errors import PlannerError
-from app.schemas import Location, Place, Preferences, RouteMatrix, TripDistance, TripPoint, uses_intercity_transport
+from app.schemas import Location, Place, Preferences, RouteMatrix, TripDistance, TripPoint, plans_at_destination
 
 ROAD_FILTER_LABELS = {
     "BUSINESS_NOT_OPERATIONAL": "địa điểm đã đóng cửa hoặc ngừng hoạt động",
@@ -52,7 +52,7 @@ class GeoFilter:
         self.routes = routes
 
     async def resolve_origin(self, prefs: Preferences, *, qualified: bool = True) -> GeoOrigin:
-        if uses_intercity_transport(prefs.intercityMode):
+        if plans_at_destination(prefs.intercityMode):
             destination = await self.resolve_destination(prefs)
             return GeoOrigin(destination.id, destination.location)
         if self.settings.demo_provider:
@@ -73,7 +73,7 @@ class GeoFilter:
         return TripPoint(id=place.canonicalId, name=prefs.region, location=place.location)
 
     async def resolve_trip(self, prefs: Preferences) -> TripRoute:
-        if uses_intercity_transport(prefs.intercityMode):
+        if plans_at_destination(prefs.intercityMode):
             destination = await self.resolve_destination(prefs)
             return TripRoute(destination, destination, None)
         if self.settings.demo_provider:
@@ -121,7 +121,7 @@ def filter_by_road(
     *, destination_id: str | None = None,
 ) -> tuple[list[Place], list[str]]:
     valid, warnings = [], []
-    intercity = uses_intercity_transport(prefs.intercityMode)
+    intercity = plans_at_destination(prefs.intercityMode)
     limit = prefs.road_limit_meters
     for place in candidates:
         leg = matrix.get((origin_id, place.canonicalId))

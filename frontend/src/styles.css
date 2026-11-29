@@ -94,8 +94,22 @@
   text-underline-offset: 3px;
 }
 .intercity-itinerary { padding: 4px 0 10px; }
-.suggestions.intercity-choices { flex-wrap: wrap; overflow: visible; }
+.intercity-options {
+  margin-bottom: 12px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.intercity-options summary {
+  min-height: 44px;
+  padding-block: 11px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 14px;
+}
+.intercity-options .suggestions.intercity-choices { flex-wrap: wrap; overflow: visible; margin: 0 0 12px; }
 .layla-chat-pane .suggestions.intercity-choices button { min-height: 44px; font-size: 14px; }
+.layla-chat-pane .intercity-choices button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 
 .trip-map { min-width: 0; }
 .trip-map-canvas {

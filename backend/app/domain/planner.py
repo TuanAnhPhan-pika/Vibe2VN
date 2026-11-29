@@ -7,7 +7,7 @@ from app.domain.experience import brand_key, infer_time_contexts, is_temple_plac
 from app.domain.route_opening_check import BUFFER_MINUTES, usable_leg, verify_visit, visit_window
 from app.domain.visit_cost import transport_cost, trip_price
 from app.errors import PlannerError
-from app.schemas import DayPlan, MustVisitTiming, Place, PlanStop, Preferences, RouteMatrix, Totals, uses_intercity_transport
+from app.schemas import DayPlan, MustVisitTiming, Place, PlanStop, Preferences, RouteMatrix, Totals, plans_at_destination
 from app.services.intent_parser import plain
 from app.timezones import VN
 
@@ -154,7 +154,7 @@ async def schedule(
     days, warnings, explanations = [], [], []
     known_max = known_min = 0
     distance_done = 0
-    intercity = uses_intercity_transport(prefs.intercityMode)
+    intercity = plans_at_destination(prefs.intercityMode)
     to_destination = prefs.tripEnd == "destination" and destination_id is not None
     end_id = destination_id if to_destination else origin_id
     self_managed = prefs.transport is not None and prefs.transport.method == "self"

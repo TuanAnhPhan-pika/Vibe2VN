@@ -7,7 +7,7 @@ from datetime import datetime
 from app.config import Settings
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy
-from app.schemas import ChatDraft, ChatRequest, MustVisitTiming, Preferences, Transport, uses_intercity_transport
+from app.schemas import ChatDraft, ChatRequest, MustVisitTiming, Preferences, Transport, plans_at_destination
 from app.services.chat import (
     QUESTIONS,
     _extract_inline_must_visits,
@@ -17,6 +17,7 @@ from app.services.chat import (
     next_field,
     parse_plan_edit_command,
     split_place_and_timing,
+    standalone_intercity_choice,
     trip_question,
 )
 from app.services.intent_parser import plain
@@ -177,7 +178,7 @@ def _build_prompt(request: ChatRequest) -> str:
         "Chú ý: 'củ'/'tr'/'triệu' -> VND (vd 5 củ = 5000000); 'cuối tuần'/'ngày mai'/'30-11' -> ISO +07:00; "
         "'tự túc' -> self, 'thuê xe' -> rental, 'đặt xe' -> booked; "
         "intercityMode là cách đến điểm đến (máy bay=flight, tàu hỏa=train, xe khách=bus, tàu cao tốc/phà=ferry, tự lái=self_drive). Chỉ điền khi người dùng nói rõ. "
-        "travelMode và transportMethod dành cho di chuyển tại điểm đến. Với flight/train/bus/ferry, startAt là giờ bắt đầu tham quan sau khi đến nơi; không lấy giờ khởi hành hoặc giờ vé làm startAt. "
+        "travelMode và transportMethod dành cho di chuyển tại điểm đến. Với unspecified/flight/train/bus/ferry, startAt là giờ bắt đầu tham quan sau khi đến nơi; không lấy giờ khởi hành hoặc giờ vé làm startAt. "
         "tách người lớn/trẻ em/người già vào partyComposition (có người già -> pace='relaxed'); "
         "không thịt heo/Halal -> dietaryConstraints=['no_pork','halal'], dị ứng hải sản -> 'no_seafood'; "
         "'không chơi tối' -> activeSessions=['morning','afternoon'], 'không chơi sáng' -> ['afternoon','evening']; "
@@ -317,9 +318,10 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
         val = patch.get(key)
         if val is not None and val != "":
             data[key] = val
-    if uses_intercity_transport(base_draft.intercityMode) != uses_intercity_transport(data["intercityMode"]):
+    if plans_at_destination(base_draft.intercityMode) != plans_at_destination(data["intercityMode"]):
         data["startAt"] = patch.get("startAt")
         data["maxOneWayKm"] = None
+        data["tripEnd"] = "origin" if plans_at_destination(data["intercityMode"]) else "destination"
     pc = patch.get("partyComposition")
     if isinstance(pc, dict):
         adults = max(0, min(20, int(pc.get("adults") or 0)))
@@ -439,7 +441,8 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
     field = request.field or next_field(request.draft)
     if (
         field == "intercityMode"
-        or (field == "startAt" and uses_intercity_transport(request.draft.intercityMode))
+        or (request.draft.origin and request.draft.region and standalone_intercity_choice(plain(request.message)))
+        or (field == "startAt" and plans_at_destination(request.draft.intercityMode))
         or (field and field.startswith("mustVisitTiming:"))
         or _is_fast_path(request.message)
     ):
@@ -511,7 +514,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
     island_suggestion: list[str] = []
     if (
         "intercityMode" not in request.draft.model_fields_set
-        and not uses_intercity_transport(draft.intercityMode)
+        and not plans_at_destination(draft.intercityMode)
         and draft.origin
         and draft.region
         and plain(draft.origin) != plain(draft.region)

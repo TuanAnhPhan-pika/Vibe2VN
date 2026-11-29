@@ -29,7 +29,7 @@ import { IntercityBooking } from '../components/IntercityBooking'
 import { Modal } from '../components/Modal'
 import { PlaceGallery } from '../components/PlaceGallery'
 import { TripMap } from '../components/TripMap'
-import { clock, date, km, modeName, money, placeAddress, usesIntercityTransport, weightKeys, weightLabels } from '../state'
+import { clock, date, km, modeName, money, placeAddress, plansAtDestination, usesIntercityTransport, weightKeys, weightLabels } from '../state'
 import type { GroupOffer, Mode, MustVisitTiming, MustVisitTimingMode, Place, Plan, ReplanAction, RouteLeg, Stop, VideoActivity, Weights } from '../types'
 
 const TIMING_LABELS: Record<MustVisitTimingMode, string> = {
@@ -425,7 +425,7 @@ export function Results({
   const visibleDays = dayFilter == null ? plan.days : plan.days.filter(d => d.day === dayFilter)
   const activeMapDay = dayFilter
   const activeDayStopsCount = dayFilter == null ? allStops.length : (plan.days.find(d => d.day === dayFilter)?.stops.length ?? 0)
-  const intercity = usesIntercityTransport(plan.preferences.intercityMode)
+  const intercity = plansAtDestination(plan.preferences.intercityMode)
   const regionLabel = formatPlaceTitle(plan.preferences.region)
   const originLabel = intercity ? regionLabel : formatPlaceTitle(plan.preferences.origin)
   const endLabel = plan.preferences.tripEnd === 'destination' ? regionLabel : originLabel
@@ -879,7 +879,7 @@ export function Results({
           {finalCost ? `Tạm tính ${money(finalCost[0])} – ${money(finalCost[1])}`
             : costs ? `Điểm có giá ${money(costs[0])} – ${money(costs[1])}`
               : 'Chưa gồm lưu trú & chi phí phát sinh'}
-          {intercity && ' · Chưa gồm vé chặng đến'}
+          {usesIntercityTransport(plan.preferences.intercityMode) && ' · Chưa gồm vé chặng đến'}
         </span>
       </div>
       <div className="layla-bottom-actions">

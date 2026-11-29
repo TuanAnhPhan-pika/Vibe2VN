@@ -45,9 +45,9 @@ Ví dụ preferences:
 }
 ```
 
-`intercityMode` nhận `self_drive`, `flight`, `train`, `bus` hoặc `ferry`. Bỏ trường này giữ cách lập lịch đường bộ của API cũ. Chat UI gửi `draft.intercityMode: null` để yêu cầu chọn phương tiện đến điểm đến trước khi tạo lịch.
+`intercityMode` nhận `unspecified`, `self_drive`, `flight`, `train`, `bus` hoặc `ferry`. Giao diện mặc định gửi `unspecified` và lập lịch tại điểm đến khi người dùng bỏ qua phương tiện chặng đến. Bỏ trường này hoặc gửi `null` trong `Preferences` giữ cách lập lịch đường bộ của API cũ.
 
-`travelMode` nhận `DRIVE`, `TWO_WHEELER` hoặc `WALK`. Ngày giờ dùng ISO 8601 có offset. Với `self_drive`, `startAt` là giờ khởi hành và `maxOneWayKm` là giới hạn đường bộ từ nơi xuất phát. Với máy bay, tàu, xe khách hoặc phà, `startAt` là giờ bắt đầu tham quan sau khi đến nơi. `travelMode` áp dụng cho các chặng tại điểm đến, `Plan.originPoint` là điểm bắt đầu lịch tham quan tại đó, và tổng khoảng cách, thời gian, chi phí chỉ tính lịch tham quan.
+`travelMode` nhận `DRIVE`, `TWO_WHEELER` hoặc `WALK`. Ngày giờ dùng ISO 8601 có offset. Với `self_drive`, `startAt` là giờ khởi hành và `maxOneWayKm` là giới hạn đường bộ từ nơi xuất phát. Với `unspecified`, máy bay, tàu, xe khách hoặc phà, `startAt` là giờ bắt đầu tham quan. `travelMode` áp dụng cho các chặng tại điểm đến, `Plan.originPoint` là điểm bắt đầu lịch tham quan tại đó, và tổng khoảng cách, thời gian, chi phí chỉ tính lịch tham quan.
 
 Giao diện tạo liên kết tra vé công khai từ cặp địa danh và phương tiện đã chọn, đồng thời hiển thị trang của hãng hoặc nền tảng phù hợp để người dùng tra bằng tay. Độ phủ tuyến, giá, giờ và tình trạng chỗ do trang đặt vé cung cấp.
 
