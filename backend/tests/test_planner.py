@@ -715,3 +715,55 @@ async def test_replan_chat_replace_by_partial_name_preserves_other_stops(prefs):
         assert kept_ids.issubset(new_ids)
     finally:
         await pipeline.close()
+
+
+async def test_non_urgent_must_visit_does_not_jump_ahead_of_morning_stop():
+    from app.domain.planner import schedule
+    from app.schemas import Location, OpenWindow, Place, Preferences, RouteLeg
+    from app.timezones import VN
+
+    start = datetime(2026, 11, 29, 7, 30, tzinfo=VN)
+    full_day = [OpenWindow(start=datetime(2026, 11, 29, 7, 0, tzinfo=VN), end=datetime(2026, 11, 29, 22, 0, tzinfo=VN))]
+    breakfast = Place(
+        canonicalId="goong:breakfast", name="Phở Sáng", category="catering.restaurant",
+        location=Location(lat=10.03, lng=105.78), address="Cần Thơ", tags=["food", "restaurant"],
+        rating=4.7, ratingCount=800, openWindows=full_day, visitDurationMinutes=45,
+        score=82, mealRole="breakfast", dataStatus="live", sources=[],
+    )
+    sunset_spot = Place(
+        canonicalId="goong:sunset", name="Đồi Ngắm Hoàng Hôn", category="tourism.sights",
+        location=Location(lat=10.04, lng=105.79), address="Cần Thơ", tags=["scenic", "sunset"],
+        rating=4.6, ratingCount=600, openWindows=full_day, visitDurationMinutes=60,
+        score=80, preferredTimeSlot="sunset", dataStatus="live", sources=[],
+    )
+    cafe = Place(
+        canonicalId="goong:cafe", name="Cà Phê Vườn", category="catering.cafe",
+        location=Location(lat=10.035, lng=105.785), address="Cần Thơ", tags=["cafe"],
+        rating=4.5, ratingCount=500, openWindows=full_day, visitDurationMinutes=45,
+        score=78, dataStatus="live", sources=[],
+    )
+    origin_id, dest_id = "goong:origin", "goong:dest"
+    ids = [origin_id, dest_id, breakfast.canonicalId, sunset_spot.canonicalId, cafe.canonicalId]
+
+    def make_leg(a, b, dep):
+        return RouteLeg(
+            fromPlaceId=a, toPlaceId=b, mode="DRIVE", departureTime=dep,
+            distanceMeters=2000, durationSeconds=600, routeStatus="OK", source="goong_routes",
+        )
+
+    matrix = {(a, b): make_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return make_leg(a, b, dep)
+
+    prefs = Preferences(
+        origin="Cần Thơ", region="Cần Thơ", days=1, startAt=start, dayEndHour=22,
+        maxOneWayKm=50, budgetVnd=2_000_000, travelers=2, travelMode="DRIVE",
+        tripEnd="destination", useDemoVideo=False, mustVisit=[sunset_spot.canonicalId],
+    )
+    days, _, _, _ = await schedule([breakfast, sunset_spot, cafe], prefs, {sunset_spot.canonicalId}, origin_id, FakeRoutes(), matrix, destination_id=dest_id)
+    order = [s.place.canonicalId for s in days[0].stops]
+    # Sunset must-visit (open all day) must NOT jump to stop #1 ahead of 07:30 breakfast!
+    assert order[0] == breakfast.canonicalId
+    assert sunset_spot.canonicalId in order

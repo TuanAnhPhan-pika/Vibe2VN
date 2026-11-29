@@ -435,7 +435,27 @@ async def schedule(
                             break
                     if overruns_timed:
                         continue
-                priority = (is_deferred, not required, closing if required else day_end, -utility, place.canonicalId)
+                remaining_locked_count = sum(1 for other in remaining.values() if other.canonicalId in locked)
+                slots_left_today = max(0, max_stops_today - len(stops))
+                urgent_required = required and (
+                    (req_bounds is not None and not defer_timed_req)
+                    or (closing - arrival).total_seconds() <= 3 * 3600
+                    or (
+                        day_index == prefs.days - 1
+                        and (
+                            remaining_locked_count >= max(1, slots_left_today - 1)
+                            or (day_end - current).total_seconds() <= 3.5 * 3600
+                        )
+                    )
+                )
+                effective_utility = utility + (12.0 if required and not urgent_required else 0.0)
+                priority = (
+                    is_deferred,
+                    not urgent_required,
+                    closing if urgent_required else day_end,
+                    -effective_utility,
+                    place.canonicalId,
+                )
                 jump_to_evening = is_deferred or (
                     (not required)
                     and (current.hour < 16)

@@ -1,5 +1,47 @@
 from app.errors import PlannerError
+from app.schemas import MustVisitTiming
 from app.services.intent_parser import plain
+
+
+def _session_for_time(dt) -> str:
+    h = dt.hour + dt.minute / 60.0
+    if h < 11.0:
+        return "morning"
+    if h < 14.0:
+        return "lunch"
+    if h < 17.5:
+        return "afternoon"
+    return "evening"
+
+
+def _can_inherit_slot(place, session: str) -> bool:
+    if place is None:
+        return False
+    slot = getattr(place, "preferredTimeSlot", None)
+    if slot == "early_morning" and session != "morning":
+        return False
+    if slot == "night" and session != "evening":
+        return False
+    if slot == "sunset" and session not in ("afternoon", "evening"):
+        return False
+    windows = getattr(place, "openWindows", None) or []
+    if not windows:
+        return True
+    session_ranges = {
+        "morning": (7.0, 11.0),
+        "lunch": (11.0, 14.0),
+        "afternoon": (14.0, 17.5),
+        "evening": (17.5, 23.0),
+    }
+    lo, hi = session_ranges[session]
+    for w in windows:
+        w_start = w.start.hour + w.start.minute / 60.0
+        w_end = w.end.hour + w.end.minute / 60.0
+        if w_end <= w_start:
+            w_end += 24.0
+        if min(hi, w_end) - max(lo, w_start) >= 0.75:
+            return True
+    return False
 
 
 def _resolve_stop_id(raw_id: str | None, old_stops: dict) -> str | None:
@@ -118,6 +160,15 @@ async def replan(request, pipeline):
             elif replacement_id in old_stops or replacement_id not in {p.canonicalId for p in old.candidates}:
                 raise PlannerError("INVALID_REPLACEMENT", "Chọn một địa điểm khác trong danh sách ứng viên.", 422)
             locks.add(replacement_id)
+            if replacement_id not in timings:
+                old_stop = old_stops[place_id]
+                old_day_num = next((d.day for d in old.days if any(s.place.canonicalId == place_id for s in d.stops)), None)
+                old_session = _session_for_time(old_stop.arriveAt)
+                cand_map = {p.canonicalId: p for p in old.candidates}
+                cached_map = getattr(places_provider, "cached_places", {}) if places_provider is not None else {}
+                rep_place = cand_map.get(replacement_id) or cached_map.get(replacement_id)
+                if _can_inherit_slot(rep_place, old_session):
+                    timings[replacement_id] = MustVisitTiming(mode=old_session, day=old_day_num)
     elif request.action == "set_mode":
         if request.travelMode is None:
             raise PlannerError("MODE_REQUIRED", "Cần chọn phương tiện mới.", 422)
