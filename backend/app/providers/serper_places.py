@@ -112,7 +112,9 @@ class SerperPlaces(SerpApiPlaces):
         wishes_norm = plain(prefs.wishes or "")
         sessions = set(prefs.activeSessions or ["morning", "afternoon", "evening"])
         wants_evening = prefs.dayEndHour >= 20 and "evening" in sessions
-        effective_limit = min(query_limit, 5 if wants_evening else 4)
+        base_limit = 5 if wants_evening else 4
+        extra_queries = 0 if prefs.days <= 2 else (1 if prefs.days == 3 else 2)
+        effective_limit = min(query_limit + extra_queries, base_limit + extra_queries)
 
         queries: list[str] = []
 
@@ -168,7 +170,12 @@ class SerperPlaces(SerpApiPlaces):
         if wants_evening and len(queries) < effective_limit and not has_bucket(_NIGHT_TOKENS):
             add("chợ đêm phố đi bộ ăn tối")
 
-        # Fill any remaining slot from tags or general sightseeing
+        # Fill any remaining slot from uncovered DNA activities first (especially for 3-5 day trips),
+        # then tags or general sightseeing.
+        for phrase in activity_phrases(dna, limit=6):
+            if len(queries) >= effective_limit:
+                break
+            add(phrase)
         for tag in tags:
             if len(queries) >= effective_limit:
                 break

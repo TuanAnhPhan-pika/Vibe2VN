@@ -124,9 +124,10 @@ class Pipeline:
             pool, budget_warnings = budget_candidates(pool, prefs, locked)
             warnings.extend(budget_warnings)
 
+        shortlist_cap = 32 + max(0, prefs.days - 2) * 12
         preliminary = needs_details and self.settings.map_provider in ("geoapify", "goong")
         if not self.settings.demo_provider:
-            await tag_places_with_ai(pool, prefs.region, self.http)
+            await tag_places_with_ai(pool, prefs.region, self.http, max_places=shortlist_cap)
             pool = [
                 p for p in pool
                 if p.canonicalId in locked or p.touristQuality is None or p.touristQuality >= 3.5
@@ -139,7 +140,7 @@ class Pipeline:
         ) or pace_units * prefs.days
         if prefs.stopsPerDay and len(prefs.stopsPerDay) < prefs.days:
             target_units += pace_units * (prefs.days - len(prefs.stopsPerDay))
-        shortlist_limit = min(32, max(self.settings.top_n, target_units * 2, prefs.days * 6 + 2))
+        shortlist_limit = min(shortlist_cap, max(self.settings.top_n, target_units * 2, prefs.days * 6 + 2))
         selected = shortlist(
             ranked, locked, shortlist_limit if place_ids is None else None,
             prefer_known_hours=preliminary and self.settings.require_opening_hours, dna=dna if preliminary else None,
@@ -158,9 +159,18 @@ class Pipeline:
             warnings.extend(closure_warnings)
             selected, budget_warnings = budget_candidates(selected, prefs, locked)
             warnings.extend(budget_warnings)
-            await tag_places_with_ai(selected, prefs.region, self.http)
+            await tag_places_with_ai(selected, prefs.region, self.http, max_places=shortlist_cap)
             selected = rank(selected, dna, prefs, intent.soft_tags)
         selected = await semantic_match_places(selected, dna, prefs, self.http, locked)
+        has_rated_live = any(p.dataStatus != "fixture" and p.rating is not None for p in selected)
+        if has_rated_live:
+            selected = [
+                p for p in selected
+                if p.canonicalId in locked
+                or p.dataStatus == "fixture"
+                or p.rating is not None
+                or p.score >= 25.0
+            ]
         if preferred_ids:
             selected = [
                 p.model_copy(update={"score": round(p.score + 30.0, 2)}) if p.canonicalId in preferred_ids else p

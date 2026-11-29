@@ -833,3 +833,52 @@ def test_chat_does_not_put_trip_description_sentence_into_must_visit():
         draft=ChatDraft(),
     ))
     assert res["draft"]["mustVisit"] == ["Đại Nội Huế"]
+
+
+async def test_ai_matching_batches_more_than_20_places_in_parallel(monkeypatch):
+    import json
+    from unittest.mock import AsyncMock
+    from app.config import Settings
+    from app.providers.http import ProviderHTTP
+    from app.schemas import ExperienceDNA, Location, Place, Preferences
+    from app.services import ai_matching
+    from app.timezones import VN
+
+    places = [
+        Place(
+            canonicalId=f"goong:p{i}", name=f"Quán Phú Quốc #{i}", category="catering.restaurant",
+            location=Location(lat=10.2 + i * 0.001, lng=103.96), address="Phú Quốc",
+            tags=["food", "restaurant"], rating=4.5, ratingCount=200, score=50.0, sources=[], dataStatus="live",
+        )
+        for i in range(25)
+    ]
+    dna = ExperienceDNA(scenes=["biển"], mood=["chill"], activityTags=["food"], aestheticTags=["sea"], unknowns=[], confidence=0.9)
+    prefs = Preferences(
+        origin="Phú Quốc", region="Phú Quốc", days=3, startAt=datetime(2026, 11, 30, 7, 0, tzinfo=VN),
+        dayEndHour=22, maxOneWayKm=100, budgetVnd=5_000_000, travelers=2, travelMode="TWO_WHEELER",
+        tripEnd="destination", useDemoVideo=False,
+    )
+
+    async def fake_groq(parts, http, schema, instructions, **kwargs):
+        text = parts[0]["text"]
+        items = []
+        for p in places:
+            if p.canonicalId in text:
+                items.append({
+                    "id": p.canonicalId, "vibeScore": 80, "dietaryOk": True, "accessibilityOk": True,
+                    "preferredTimeSlot": "lunch", "activityWeight": 1, "visitDurationMinutes": 60,
+                    "venueKind": "restaurant", "mealRole": "lunch", "touristRelevant": True, "reason": "Hợp gu",
+                })
+        return json.dumps({"items": items})
+
+    mock_groq = AsyncMock(side_effect=fake_groq)
+    monkeypatch.setattr(ai_matching, "request_groq_json", mock_groq)
+    http = ProviderHTTP(Settings(demo_provider=False, groq_api_key="test-key", gemini_api_key=""))
+    try:
+        matched = await ai_matching.semantic_match_places(places, dna, prefs, http, locked=set())
+        # 25 places -> 2 parallel chunks (20 + 5), all 25 receive AI match reason
+        assert mock_groq.await_count == 2
+        assert len(matched) == 25
+        assert all(p.aiMatchReason == "Hợp gu" for p in matched)
+    finally:
+        await http.close()

@@ -654,13 +654,16 @@ class SerpApiPlaces:
         query_limit = self.goong_discover_limit if settings.map_provider == "goong" else 4
         queries = self._build_discover_queries(dna, tags, prefs, query_limit)
 
-        async def fetch_query(term: str):
-            cache_key = self._discover_cache_key(prefs.region, term)
+        per_query_cap = max(self.per_query_limit, 15) if prefs.days >= 3 else self.per_query_limit
+
+        async def fetch_query(idx: int, term: str):
+            zoom = "12z" if prefs.days >= 3 and idx >= 4 else "13z"
+            cache_key = self._discover_cache_key(prefs.region, f"{term}:{zoom}" if zoom != "13z" else term)
             payload = _DISCOVER_CACHE.get(cache_key)
             if payload is None:
                 params = {"engine": "google_maps", "type": "search", "q": f"{term} {prefs.region}"}
                 if center is not None:
-                    params["ll"] = f"@{center.lat},{center.lng},13z"
+                    params["ll"] = f"@{center.lat},{center.lng},{zoom}"
                 payload = await self.request(**params)
                 if isinstance(payload, dict) and payload.get("local_results"):
                     _DISCOVER_CACHE[cache_key] = payload
@@ -680,11 +683,11 @@ class SerpApiPlaces:
                 ):
                     self.matched_places[place.canonicalId] = row
                     found.append(place)
-                    if len(found) >= self.per_query_limit:
+                    if len(found) >= per_query_cap:
                         break
             return found
 
-        batches = await asyncio.gather(*(fetch_query(q) for q in queries), return_exceptions=True)
+        batches = await asyncio.gather(*(fetch_query(i, q) for i, q in enumerate(queries)), return_exceptions=True)
         by_id = {}
         for batch in batches:
             if isinstance(batch, list):

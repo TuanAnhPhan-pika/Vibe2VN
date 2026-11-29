@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections import defaultdict
 
@@ -133,39 +134,43 @@ async def tag_places_with_ai(places: list[Place], region: str, http, *, max_plac
     if not uncached:
         return
     batch = _select_diverse_places(uncached, max_places)
-    lines = [
-        f"{p.canonicalId} | {p.name} | {p.category} | {p.address[:80]}"
-        for p in batch
-    ]
-    prompt = f"Điểm đến: {region}\nDanh sách địa điểm:\n" + "\n".join(lines)
-
-    raw: str | None = None
+    chunks = [batch[i:i + 32] for i in range(0, len(batch), 32)]
     groq_key = getattr(http.settings, "groq_api_key", "")
-    # Prefer Groq for fast text-JSON place tagging so Block D does not contend with Block A's Gemini video quota.
-    if groq_key and not is_cooled_down("groq", groq_key):
+
+    async def _tag_chunk(chunk: list[Place]) -> None:
+        lines = [
+            f"{p.canonicalId} | {p.name} | {p.category} | {p.address[:80]}"
+            for p in chunk
+        ]
+        prompt = f"Điểm đến: {region}\nDanh sách địa điểm:\n" + "\n".join(lines)
+        raw: str | None = None
+        # Prefer Groq for fast text-JSON place tagging so Block D does not contend with Block A's Gemini video quota.
+        if groq_key and not is_cooled_down("groq", groq_key):
+            try:
+                raw = await request_groq_json(
+                    [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18, max_tokens=3000,
+                )
+            except Exception:
+                raw = None
+        if raw is None and getattr(http.settings, "gemini_api_key", ""):
+            try:
+                raw = await request_gemini_json(
+                    [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18,
+                )
+            except Exception:
+                raw = None
+        if not raw:
+            return
         try:
-            raw = await request_groq_json(
-                [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18, max_tokens=3000,
-            )
-        except Exception:
-            raw = None
-    if raw is None and getattr(http.settings, "gemini_api_key", ""):
-        try:
-            raw = await request_gemini_json(
-                [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18,
-            )
-        except Exception:
-            raw = None
-    if not raw:
-        return
-    try:
-        parsed = _parse_tagger_response(raw)
-    except (ValueError, TypeError):
-        return
-    for place in batch:
-        if entry := parsed.get(place.canonicalId):
-            features, quality = entry
-            _PLACE_TAG_CACHE[place.canonicalId] = (list(features), quality)
-            place.experienceFeatures = list(features)
-            if quality is not None:
-                place.touristQuality = quality
+            parsed = _parse_tagger_response(raw)
+        except (ValueError, TypeError):
+            return
+        for place in chunk:
+            if entry := parsed.get(place.canonicalId):
+                features, quality = entry
+                _PLACE_TAG_CACHE[place.canonicalId] = (list(features), quality)
+                place.experienceFeatures = list(features)
+                if quality is not None:
+                    place.touristQuality = quality
+
+    await asyncio.gather(*(_tag_chunk(ch) for ch in chunks), return_exceptions=True)
