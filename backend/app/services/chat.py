@@ -97,13 +97,26 @@ def _has_proper_name_tokens(clause: str) -> bool:
     return False
 
 
+_TRIP_META_CLAUSE_RE = re.compile(
+    r"\b(xuat phat|trong \d+\s*ngay|\d+\s*ngay|\d+\s*trieu|\d+\s*cu|\d+\s*nguoi|ngan sach|bang xe|bang o to|xe may|o to|tu\s+\w+)\b"
+)
+
+
 def _extract_inline_must_visits(message: str, draft: ChatDraft) -> None:
     def _add_place(raw_clause: str, *, require_proper: bool = False) -> None:
         place_part, parsed = split_place_and_timing(raw_clause, max_days=draft.days or 5)
         if len(place_part) < 2 or is_generic_category_phrase(place_part):
             return
-        if require_proper and not _has_proper_name_tokens(place_part):
-            return
+        norm_part = plain(place_part).strip()
+        if require_proper:
+            # Never treat a trip-metadata sentence (e.g. "Huế xuất phát từ HCM trong 2 ngày với 6 triệu cho 2 người")
+            # or the bare destination region name itself as a must-visit POI.
+            if len(place_part.split()) > 6 or _TRIP_META_CLAUSE_RE.search(norm_part):
+                return
+            if draft.region and norm_part == plain(draft.region).strip():
+                return
+            if not _has_proper_name_tokens(place_part):
+                return
         if place_part not in draft.mustVisit and len(draft.mustVisit) < 8:
             draft.mustVisit.append(place_part)
         if parsed is not None:

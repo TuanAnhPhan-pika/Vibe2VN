@@ -822,3 +822,14 @@ def test_must_visit_respects_vietnamese_diacritics_pho_co_vs_pho_co():
     with pytest.raises(PlannerError) as exc:
         resolve_locked(["phố cổ"], [pho_shop], region="Hà Nội")
     assert exc.value.code == "UNRESOLVED_MUST_VISIT"
+
+
+def test_chat_does_not_put_trip_description_sentence_into_must_visit():
+    from app.schemas import ChatDraft, ChatRequest
+    from app.services.chat import chat
+
+    res = chat(ChatRequest(
+        message="Tôi muốn đi Huế xuất phát từ HCM trong 2 ngày với 6 triệu cho 2 người. Tôi muốn đi Đại Nội Huế",
+        draft=ChatDraft(),
+    ))
+    assert res["draft"]["mustVisit"] == ["Đại Nội Huế"]
