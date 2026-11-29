@@ -271,9 +271,14 @@ class PlaceDataPool:
                     goong_choices = await self.places.search(name + " " + prefs.region, prefs, search_center)
                     if not goong_choices and not serp_choices:
                         goong_choices = await self.places.resolve(name + " " + prefs.region, prefs)
-                combined_map: dict[str, Place] = {}
+                combined_map: dict[tuple[str, float, float], Place] = {}
                 for p in [*serp_choices, *goong_choices]:
-                    combined_map.setdefault(p.canonicalId, p)
+                    dedup_key = (plain(p.name).strip(), round(p.location.lat, 2), round(p.location.lng, 2))
+                    existing = combined_map.get(dedup_key)
+                    if existing is None or (bool(p.openWindows), p.rating is not None, ":gmap_" in p.canonicalId) > (
+                        bool(existing.openWindows), existing.rating is not None, ":gmap_" in existing.canonicalId
+                    ):
+                        combined_map[dedup_key] = p
                 choices = list(combined_map.values())
                 if search_center is not None and choices:
                     near = [

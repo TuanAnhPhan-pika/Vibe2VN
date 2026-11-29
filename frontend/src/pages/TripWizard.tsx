@@ -353,7 +353,7 @@ export default function TripWizard() {
     }
   }
   function confirmPlace(requestedName: string, place: PlaceChoice) {
-    const resolvedKey = place.id.includes(':gmap_') ? place.name : place.id
+    const resolvedKey = place.id.startsWith('fixture:') ? place.id : place.name
     setDraft(previous => {
       const wishes = previous.wishes.split(/([;\n])/).map(clause => {
         const match = clause.match(/^(\s*(?:nhất định ghé|bắt buộc ghé)\s+)(.+)$/i)
