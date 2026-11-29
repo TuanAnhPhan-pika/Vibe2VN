@@ -101,7 +101,7 @@ export type Plan = {
   videoSource?: VideoSource | null;
 }
 export type ChatField = 'origin' | 'region' | 'startAt' | 'days' | 'travelMode' | 'transport' | 'maxOneWayKm' | 'budgetVnd' | 'travelers' | 'wishes' | `mustVisitTiming:${string}` | null
-export type ReplanAction = { action: 'refresh' | 'set_mode' | 'remove' | 'lock' | 'unlock' | 'replace' | 'update_preferences'; placeId?: string; travelMode?: Mode; replacementPlaceId?: string; preferences?: Preferences; timing?: MustVisitTiming }
+export type ReplanAction = { action: 'refresh' | 'set_mode' | 'remove' | 'lock' | 'unlock' | 'replace' | 'update_preferences'; placeId?: string; travelMode?: Mode; replacementPlaceId?: string; replacementQuery?: string; preferences?: Preferences; timing?: MustVisitTiming }
 export type ChatReply = { reply: string; draft: Draft; nextField: ChatField; suggestions: string[]; readyToPlan: boolean; replanAction?: ReplanAction }
 export type Providers = { demo: boolean; providers: { provider: string; status: string; message: string }[] }
 export type Message = { id: string; role: 'assistant' | 'user'; text: string; plan?: Plan }

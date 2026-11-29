@@ -426,6 +426,7 @@ class ReplanRequest(Schema):
     placeId: str | None = None
     travelMode: Mode | None = None
     replacementPlaceId: str | None = None
+    replacementQuery: str | None = Field(default=None, max_length=200)
     preferences: Preferences | None = None
     timing: MustVisitTiming | None = None
 

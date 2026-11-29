@@ -595,7 +595,7 @@ async def test_beach_cap_brand_variants_and_goong_meal_queries_kept(monkeypatch)
     assert any("nhà hàng" in q.lower() for q in seen_queries)
 
 
-def test_merge_patch_keeps_likes_out_of_must_visit():
+def test_merge_patch_promotes_named_landmarks_and_timings_keeps_generic_in_wishes():
     from app.services.chat_llm import _merge_patch
 
     base = ChatDraft()
@@ -604,16 +604,18 @@ def test_merge_patch_keeps_likes_out_of_must_visit():
         {"region": "Huế", "mustVisit": ["Đại Nội", "chùa cổ", "ẩm thực Huế"]},
         message="Đi Huế 2 ngày từ Huế bằng xe máy, thích Đại Nội, chùa cổ, cà phê muối và ẩm thực Huế",
     )
-    assert liked.mustVisit == []
-    assert "Đại Nội" in liked.wishes
+    assert liked.mustVisit == ["Đại Nội"]
+    assert "chùa cổ" in liked.wishes
     assert "ẩm thực Huế" in liked.wishes
 
-    forced = _merge_patch(
+    timed = _merge_patch(
         base,
-        {"region": "Huế", "mustVisit": ["Đại Nội"]},
-        message="Đi Huế 2 ngày, nhất định phải ghé Đại Nội",
+        {"region": "Cần Thơ", "mustVisit": ["chợ nổi Cái Răng", "miệt vườn trái cây", "bến Ninh Kiều buổi tối"]},
+        message="đi Cần Thơ 2 ngày từ TP.HCM bằng ô tô, thích chợ nổi Cái Răng, miệt vườn trái cây và bến Ninh Kiều buổi tối",
     )
-    assert forced.mustVisit == ["Đại Nội"]
+    assert timed.mustVisit == ["chợ nổi Cái Răng", "bến Ninh Kiều"]
+    assert timed.mustVisitTimings["bến Ninh Kiều"].mode == "evening"
+    assert "miệt vườn trái cây" in timed.wishes
 
 
 @pytest.mark.asyncio

@@ -7,13 +7,16 @@ from datetime import datetime
 from app.config import Settings
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy
-from app.schemas import ChatDraft, ChatRequest, Preferences, Transport
+from app.schemas import ChatDraft, ChatRequest, MustVisitTiming, Preferences, Transport
 from app.services.chat import (
     QUESTIONS,
     _extract_inline_must_visits,
     _next_unasked_must_visit,
     chat,
+    is_generic_category_phrase,
     next_field,
+    parse_plan_edit_command,
+    split_place_and_timing,
 )
 from app.services.intent_parser import plain
 from app.timezones import VN
@@ -90,6 +93,19 @@ CHAT_LLM_SCHEMA = {
                 "vibeMode": {"type": ["string", "null"], "enum": ["strict", "balanced", "flexible", None]},
                 "wishes": {"type": ["string", "null"]},
                 "mustVisit": {"type": ["array", "null"], "items": {"type": "string"}},
+                "mustVisitTimings": {
+                    "type": ["object", "null"],
+                    "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "mode": {"type": "string", "enum": ["any", "morning", "lunch", "afternoon", "evening", "exact"]},
+                            "exactTime": {"type": ["string", "null"]},
+                            "day": {"type": ["integer", "null"]},
+                        },
+                        "required": ["mode"],
+                    },
+                },
                 "avoid": {"type": ["array", "null"], "items": {"type": "string"}},
             },
         },
@@ -151,8 +167,13 @@ def _build_prompt(request: ChatRequest) -> str:
         "không thịt heo/Halal -> dietaryConstraints=['no_pork','halal'], dị ứng hải sản -> 'no_seafood'; "
         "'không chơi tối' -> activeSessions=['morning','afternoon'], 'không chơi sáng' -> ['afternoon','evening']; "
         "'chơi X điểm' -> stopsPerDay; "
-        "QUAN TRỌNG: CHỈ đưa vào mustVisit khi người dùng nói rõ ý bắt buộc ('bắt buộc', 'nhất định phải đi', 'phải ghé', 'không thể bỏ qua') kèm tên địa điểm cụ thể. "
-        "Mọi thứ sau 'thích ...' (vd 'thích Đại Nội, chùa cổ, cà phê muối, ẩm thực Huế') PHẢI đưa vào wishes, để mustVisit=null.\n"
+        "QUAN TRỌNG: Mọi địa danh / điểm tham quan / quán cụ thể có tên riêng mà người dùng nhắc muốn đi "
+        "(kể cả sau 'thích ...', vd 'chợ nổi Cái Răng', 'bến Ninh Kiều', 'Đại Nội', 'chùa Thiên Mụ', 'Bãi Sao') "
+        "PHẢI đưa vào mustVisit (tên sạch, không kèm chữ buổi/giờ). Nếu đi kèm khung giờ/ngày (vd 'bến Ninh Kiều buổi tối', "
+        "'chợ nổi Cái Răng sáng sớm', 'Đồi Con Heo 16:30 ngày 2'), điền ngay vào mustVisitTimings "
+        "(vd {\"bến Ninh Kiều\": {\"mode\": \"evening\"}}). "
+        "Còn các mô tả loại hình/trải nghiệm chung không có tên riêng (vd 'miệt vườn trái cây', 'cà phê muối', 'chùa cổ', 'ẩm thực Huế', 'bar chill') "
+        "thì đưa vào wishes, KHÔNG đưa vào mustVisit.\n"
         "3. KHÔNG bịa địa danh, giờ mở cửa hoặc giá tiền. Nếu vẫn còn trường thiếu, TUYỆT ĐỐI KHÔNG nói 'đã đủ thông tin' hay 'lên lịch ngay' — chỉ xác nhận ngắn thông tin vừa nhận và hỏi tiếp đúng trường còn thiếu.\n\n"
         "Ví dụ:\n"
         "- Input: 'Cuối tuần 2 đứa đi Đà Lạt từ Sài Gòn 3 ngày tầm 5 củ thuê xe máy'\n"
@@ -296,17 +317,45 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
         new_wish = str(patch["wishes"]).strip()
         data["wishes"] = f"{existing}; {new_wish}" if existing and new_wish.lower() not in existing.lower() else (new_wish or existing)
     if isinstance(patch.get("mustVisit"), list):
-        items = [str(x).strip() for x in patch["mustVisit"] if str(x).strip()]
-        if items and (not message or _MUST_VISIT_INTENT_RE.search(plain(message))):
-            merged = list(dict.fromkeys([*(data.get("mustVisit") or []), *items]))
-            data["mustVisit"] = merged[:8]
-        elif items:
-            existing_wishes = (data.get("wishes") or "").strip()
-            for item in items:
-                if item.lower() not in existing_wishes.lower():
-                    existing_wishes = f"{existing_wishes}; {item}" if existing_wishes else item
-            if existing_wishes:
-                data["wishes"] = existing_wishes
+        raw_items = [str(x).strip() for x in patch["mustVisit"] if str(x).strip()]
+        forced_intent = not message or bool(_MUST_VISIT_INTENT_RE.search(plain(message)))
+        current_must = list(data.get("mustVisit") or [])
+        current_timings = dict(data.get("mustVisitTimings") or {})
+        existing_wishes = (data.get("wishes") or "").strip()
+        for raw in raw_items:
+            place_name, inline_timing = split_place_and_timing(raw, max_days=data.get("days") or 5)
+            if not place_name:
+                continue
+            if not forced_intent and is_generic_category_phrase(place_name):
+                if place_name.lower() not in existing_wishes.lower():
+                    existing_wishes = f"{existing_wishes}; {place_name}" if existing_wishes else place_name
+                continue
+            if place_name not in current_must and len(current_must) < 8:
+                current_must.append(place_name)
+            if inline_timing is not None:
+                current_timings[place_name] = inline_timing.model_dump()
+        data["mustVisit"] = current_must[:8]
+        if current_timings:
+            data["mustVisitTimings"] = current_timings
+        if existing_wishes:
+            data["wishes"] = existing_wishes
+    if isinstance(patch.get("mustVisitTimings"), dict):
+        current_timings = dict(data.get("mustVisitTimings") or {})
+        for raw_key, raw_val in patch["mustVisitTimings"].items():
+            if not isinstance(raw_key, str) or not isinstance(raw_val, dict):
+                continue
+            clean_key, _ = split_place_and_timing(raw_key, max_days=data.get("days") or 5)
+            key = clean_key or raw_key.strip()
+            if not key or is_generic_category_phrase(key):
+                continue
+            try:
+                validated = MustVisitTiming.model_validate(raw_val)
+            except Exception:
+                continue
+            current_timings[key] = validated.model_dump()
+            if key not in (data.get("mustVisit") or []) and len(data.get("mustVisit") or []) < 8:
+                data["mustVisit"] = [*(data.get("mustVisit") or []), key]
+        data["mustVisitTimings"] = current_timings
     if isinstance(patch.get("avoid"), list):
         merged = list(dict.fromkeys([*(data.get("avoid") or []), *(str(x).strip() for x in patch["avoid"] if str(x).strip())]))
         data["avoid"] = merged[:20]
@@ -320,6 +369,11 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
 
 
 async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: str = "local") -> dict:
+    # Layer 0: Surgical stop-edit commands on an existing plan (0 tokens, preserves all other stops)
+    if request.hasPlan:
+        if edit_cmd := parse_plan_edit_command(request.message, request.draft):
+            return edit_cmd
+
     # Layer 1: Fast-path for standard quick-reply buttons & must-visit timing answers (0 tokens)
     if (request.field and request.field.startswith("mustVisitTiming:")) or _is_fast_path(request.message):
         return chat(request)

@@ -47,31 +47,135 @@ def _parse_timing_answer(message: str, max_days: int = 5) -> MustVisitTiming | N
     return None
 
 
+_GENERIC_CATEGORY_RE = re.compile(
+    r"^(?:"
+    r"am thuc(?:\s+\w+){0,3}|dac san(?:\s+\w+){0,3}|mon an(?:\s+\w+){0,3}|do an(?:\s+\w+){0,3}|an dem(?:\s+\w+){0,3}|"
+    r"ca phe(?:\s+(?:muoi|dep|chill|view|trung|sua|yen tinh|song ao|ngam hoang hon|san may)){1,3}|ca phe|cafe|coffee|"
+    r"chua co|den chua|chua chieng|van hoa|tam linh|lich su|"
+    r"miet vuon(?:\s+trai cay)?|vuon trai cay|"
+    r"bai bien(?:\s+(?:hoang so|dep|sach))?|bien|nui|rung|thac|ho|"
+    r"cho dem(?:\s+hai san)?|hai san|bar(?:\s+chill)?|sunset bar(?:\s+ngam hoang hon)?|pub|lounge|nhac song|pho di bo|"
+    r"ngam hoang hon|san may|ngam binh minh|check[\s-]*in|song ao|yen tinh|thu gian|tham quan|mua sam"
+    r")$"
+)
+
+
+def is_generic_category_phrase(name: str) -> bool:
+    norm = plain(name).strip(" ,.;:-")
+    if not norm or len(norm) < 2:
+        return True
+    return bool(_GENERIC_CATEGORY_RE.fullmatch(norm))
+
+
+def split_place_and_timing(raw_clause: str, max_days: int = 5) -> tuple[str, MustVisitTiming | None]:
+    cleaned = raw_clause.strip(" ,.;")
+    if not cleaned:
+        return "", None
+    place_part = re.split(
+        r"\s+(?:lúc|vào|buổi|sáng|trưa|chiều|tối|đêm|ngày\s+\d|luc|vao|buoi|sang|trua|chieu|toi|dem|ngay\s+\d)\b",
+        cleaned,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0].strip(" ,.;")
+    timing_tail = cleaned[len(place_part):].strip()
+    parsed = _parse_timing_answer(timing_tail, max_days=max_days) if timing_tail else None
+    return place_part, parsed
+
+
+def _has_proper_name_tokens(clause: str) -> bool:
+    # A proper Vietnamese landmark name has at least one capitalized word (e.g., "chợ nổi Cái Răng", "bến Ninh Kiều", "Đại Nội", "chùa Thiên Mụ")
+    words = [w.strip(".,;:!?()\"'") for w in clause.split() if w.strip(".,;:!?()\"'")]
+    cap_words = [w for w in words if w[0].isupper()]
+    if len(cap_words) >= 2:
+        return True
+    # Single capitalized word only counts if preceded by a venue/landmark prefix (e.g. "chùa Linh Ứng", "hồ Tuyền Lâm")
+    if len(cap_words) == 1 and len(words) >= 2 and plain(words[0]) in {
+        "cho", "ben", "chua", "den", "dinh", "lang", "bao", "cau", "doi", "nui", "thac", "ho",
+        "bai", "dao", "hon", "vinh", "hang", "dong", "cong", "khu", "nha", "quan", "tiem", "pho",
+    }:
+        return True
+    return False
+
+
 def _extract_inline_must_visits(message: str, draft: ChatDraft) -> None:
+    def _add_place(raw_clause: str, *, require_proper: bool = False) -> None:
+        place_part, parsed = split_place_and_timing(raw_clause, max_days=draft.days or 5)
+        if len(place_part) < 2 or is_generic_category_phrase(place_part):
+            return
+        if require_proper and not _has_proper_name_tokens(place_part):
+            return
+        if place_part not in draft.mustVisit and len(draft.mustVisit) < 8:
+            draft.mustVisit.append(place_part)
+        if parsed is not None:
+            draft.mustVisitTimings[place_part] = parsed
+
     for match in re.finditer(
         r"(?:nhất định ghé|bắt buộc ghé|phải ghé|phải đi|nhat dinh ghe|bat buoc ghe|phai ghe|phai di)\s+([^,.;\n]{2,60})",
         message,
         re.IGNORECASE,
     ):
-        raw_clause = match[1].strip(" ,.;")
-        if not raw_clause:
-            continue
-        # Separate optional trailing time/day phrase from the place name
-        place_part = re.split(
-            r"\s+(?:lúc|vào|buổi|sáng|trưa|chiều|tối|ngày\s+\d|luc|vao|buoi|sang|trua|chieu|toi|ngay\s+\d)\b",
-            raw_clause,
-            maxsplit=1,
-            flags=re.IGNORECASE,
-        )[0].strip(" ,.;")
-        if len(place_part) < 2:
-            continue
-        if place_part not in draft.mustVisit and len(draft.mustVisit) < 8:
-            draft.mustVisit.append(place_part)
-        timing_tail = raw_clause[len(place_part):].strip()
-        if timing_tail:
-            parsed = _parse_timing_answer(timing_tail, max_days=draft.days or 5)
-            if parsed is not None:
-                draft.mustVisitTimings[place_part] = parsed
+        _add_place(match[1], require_proper=False)
+
+    # Also promote specific proper-name landmarks mentioned after "thích / muốn đi / muốn ghé"
+    for match in re.finditer(
+        r"(?:thích|muốn đi|muốn ghé|ghé thăm|thich|muon di|muon ghe)\s+([^.;\n]{3,160})",
+        message,
+        re.IGNORECASE,
+    ):
+        tail = match[1].strip(" ,.;")
+        for chunk in re.split(r"\s*(?:,|;| và | va )\s*", tail, flags=re.IGNORECASE):
+            _add_place(chunk, require_proper=True)
+
+
+def parse_plan_edit_command(message: str, draft: ChatDraft) -> dict | None:
+    msg = message.strip()
+    norm = plain(msg)
+    # 1. Replace stop: "thay X thành Y" / "đổi X sang Y" / "thay thế X bằng Y"
+    if m_rep := re.match(
+        r"^(?:hãy\s+|hay\s+|giúp\s+mình\s+|giup\s+minh\s+)?(?:thay\s+thế|thay\s+the|thay|đổi|doi)\s+(.+?)\s+(?:thành|thanh|bằng|bang|sang)\s+(.+)$",
+        msg,
+        re.IGNORECASE,
+    ):
+        old_name = m_rep[1].strip(" ,.;\"'“”")
+        new_name = m_rep[2].strip(" ,.;\"'“”")
+        new_norm = plain(new_name)
+        old_norm = plain(old_name)
+        mode_words = {"xe may", "o to", "xe hoi", "di bo", "motorbike", "car", "walk"}
+        if old_name and new_name and new_norm not in mode_words and old_norm not in {"phuong tien", "xe"}:
+            return {
+                "reply": f"Mình sẽ thay “{old_name}” bằng “{new_name}” và giữ nguyên các điểm còn lại trong lịch.",
+                "draft": draft.model_dump(),
+                "nextField": None,
+                "suggestions": [],
+                "readyToPlan": False,
+                "replanAction": {
+                    "action": "replace",
+                    "placeId": old_name,
+                    "replacementQuery": new_name,
+                },
+            }
+    # 2. Remove stop: "bỏ X" / "xóa X" / "không đi X"
+    if m_rem := re.match(
+        r"^(?:hãy\s+|hay\s+|giúp\s+mình\s+|giup\s+minh\s+)?(?:bỏ|bo|xóa|xoá|xoa|loại|loai|không\s+đi|khong\s+di|không\s+ghé|khong\s+ghe)\s+(.+)$",
+        msg,
+        re.IGNORECASE,
+    ):
+        target_name = m_rem[1].strip(" ,.;\"'“”")
+        target_norm = plain(target_name)
+        skip_terms = {"qua", "sang", "chieu", "toi", "buoi sang", "buoi chieu", "buoi toi", "an sang", "an trua", "an toi"}
+        if len(target_name) >= 2 and target_norm not in skip_terms and not target_norm.startswith(("thit ", "hai san", "do an")):
+            return {
+                "reply": f"Mình sẽ bỏ “{target_name}” khỏi lịch và giữ nguyên các điểm còn lại.",
+                "draft": draft.model_dump(),
+                "nextField": None,
+                "suggestions": [],
+                "readyToPlan": False,
+                "replanAction": {
+                    "action": "remove",
+                    "placeId": target_name,
+                },
+            }
+    return None
 
 
 def _next_unasked_must_visit(draft: ChatDraft) -> str | None:
@@ -295,6 +399,8 @@ def chat(request):
     message, text = request.message.strip(), plain(request.message)
     mode = next((v for words, v in [(("xe may", "motorbike"), "TWO_WHEELER"), (("o to", "xe hoi", "car"), "DRIVE"), (("di bo", "walk"), "WALK")] if any(w in text for w in words)), None)
     if request.hasPlan:
+        if edit_cmd := parse_plan_edit_command(message, draft):
+            return edit_cmd
         if mode and not any(k in text for k in ("toi ", "den ", "dem", "them ", "ngan sach", "linh hoat", "bam sat")):
             return {"reply": "Mình sẽ đổi phương tiện và kiểm tra lại toàn bộ ETA, tuyến đường, giờ mở cửa.", "draft": draft.model_dump(), "nextField": None, "suggestions": [], "readyToPlan": False, "replanAction": {"action": "set_mode", "travelMode": mode}}
         if any(word in text for word in ("cap nhat", "tinh lai", "lam moi")):

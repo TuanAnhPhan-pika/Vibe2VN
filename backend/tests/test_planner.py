@@ -658,3 +658,60 @@ async def test_long_wait_before_late_venue_shifts_leg_departure_for_rest_gap():
     gap_minutes = (stops[1].leg.departureTime - stops[0].departAt).total_seconds() / 60
     assert gap_minutes >= 120
     assert stops[1].leg.departureTime.hour == 15 and stops[1].leg.departureTime.minute == 50
+
+
+def test_chat_extracts_named_landmarks_timings_and_surgical_replace_command():
+    from app.schemas import ChatDraft, ChatRequest
+    from app.services.chat import chat
+
+    res = chat(ChatRequest(
+        message="đi Cần Thơ 2 ngày từ TP.HCM bằng ô tô, đi tới 22h, 3 triệu, 2 người, thích chợ nổi Cái Răng, miệt vườn trái cây và bến Ninh Kiều buổi tối",
+        draft=ChatDraft(),
+    ))
+    assert "chợ nổi Cái Răng" in res["draft"]["mustVisit"]
+    assert "bến Ninh Kiều" in res["draft"]["mustVisit"]
+    assert "miệt vườn trái cây" not in res["draft"]["mustVisit"]
+    assert res["draft"]["mustVisitTimings"]["bến Ninh Kiều"]["mode"] == "evening"
+
+    rep = chat(ChatRequest(
+        message="thay nhà gỗ cafe thành chợ nổi cái răng",
+        draft=ChatDraft.model_validate(res["draft"]),
+        hasPlan=True,
+    ))
+    assert rep["replanAction"] == {
+        "action": "replace",
+        "placeId": "nhà gỗ cafe",
+        "replacementQuery": "chợ nổi cái răng",
+    }
+
+
+async def test_replan_chat_replace_by_partial_name_preserves_other_stops(prefs):
+    from app.config import Settings
+    from app.domain.replan import replan
+    from app.schemas import ReplanRequest
+    from app.services.pipeline import Pipeline
+
+    pipeline = Pipeline(Settings(demo_provider=True))
+    try:
+        plan = await pipeline.generate(prefs)
+        stops = [s for d in plan.days for s in d.stops]
+        assert len(stops) >= 2
+        target = stops[0]
+        kept_ids = {s.place.canonicalId for s in stops[1:]}
+        other_candidate = next(p for p in plan.candidates if p.canonicalId not in {s.place.canonicalId for s in stops})
+        partial_target = target.place.name.split()[0]
+        updated = await replan(
+            ReplanRequest(
+                plan=plan,
+                action="replace",
+                placeId=partial_target,
+                replacementQuery=other_candidate.name,
+            ),
+            pipeline,
+        )
+        new_ids = {s.place.canonicalId for d in updated.days for s in d.stops}
+        assert target.place.canonicalId not in new_ids
+        assert other_candidate.canonicalId in new_ids
+        assert kept_ids.issubset(new_ids)
+    finally:
+        await pipeline.close()
