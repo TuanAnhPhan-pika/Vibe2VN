@@ -209,10 +209,10 @@ async def goong_request(http, path: str, params: dict) -> dict:
                 if is_live and status in (401, 403, 429):
                     cooldown = 900.0 if status in (401, 403) else 180.0
                     mark_cooldown("goong", key, cooldown)
-                if status in (400, 401, 403, 429, 500, 502, 503) and idx + 1 < len(ordered):
+                if status in (401, 403, 429, 500, 502, 503) and idx + 1 < len(ordered):
                     idx += 1
                     continue
-                if is_live and retries < 2 and status in (400, 429, 502, 503):
+                if is_live and retries < 2 and status in (429, 502, 503):
                     retries += 1
                     await asyncio.sleep(0.5 * retries)
                     continue

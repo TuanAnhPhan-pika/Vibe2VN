@@ -138,33 +138,51 @@ class GoongRoutesProvider:
                         )
             return matrix
 
-        uncached_targets = [
-            b for b in target_ids
-            if any((a != b and matrix[a, b].routeStatus != "OK") for a in source_ids)
-        ]
-        batch_width = max(1, 25 // len(source_ids))
-        for start in range(0, len(uncached_targets), batch_width):
-            batch_targets = uncached_targets[start:start + batch_width]
-            raw = await goong_request(
-                self.http,
-                "/DistanceMatrix",
-                {
-                    "origins": "|".join(f"{coordinates[pid].lat},{coordinates[pid].lng}" for pid in source_ids),
-                    "destinations": "|".join(f"{coordinates[pid].lat},{coordinates[pid].lng}" for pid in batch_targets),
-                    "vehicle": vehicle,
-                },
-            )
-            for i, row in enumerate(raw.get("rows") or []):
-                if i >= len(source_ids):
+        # Goong DistanceMatrix only supports a single origin per request (pipe-separated origins return HTTP 400).
+        # Also, if even one destination in a batch cannot be snapped to a road, Goong returns HTTP 400 NOT_FOUND
+        # for the entire batch; binary-splitting isolates the unroutable POI so valid POIs still succeed.
+        async def _query_batch(src: str, targets: list[str]) -> None:
+            if not targets:
+                return
+            try:
+                raw = await goong_request(
+                    self.http,
+                    "/DistanceMatrix",
+                    {
+                        "origins": f"{coordinates[src].lat},{coordinates[src].lng}",
+                        "destinations": "|".join(f"{coordinates[pid].lat},{coordinates[pid].lng}" for pid in targets),
+                        "vehicle": vehicle,
+                    },
+                )
+            except PlannerError as exc:
+                status = exc.details[0].get("upstreamStatus") if exc.details else None
+                if status == 400:
+                    if len(targets) == 1:
+                        # Single destination is unroutable on Goong (NOT_FOUND); keep it as NO_ROUTE.
+                        return
+                    mid = len(targets) // 2
+                    await _query_batch(src, targets[:mid])
+                    await _query_batch(src, targets[mid:])
+                    return
+                raise
+            rows = raw.get("rows") or []
+            elements = (rows[0].get("elements") or []) if rows else []
+            for j, element in enumerate(elements):
+                if j >= len(targets):
                     break
-                for j, element in enumerate(row.get("elements") or []):
-                    if j >= len(batch_targets):
-                        break
-                    leg = route_leg(source_ids[i], batch_targets[j], mode, departure, element)
-                    matrix[source_ids[i], batch_targets[j]] = leg
-                    if leg.routeStatus == "OK" and leg.distanceMeters is not None and leg.durationSeconds is not None:
-                        _MATRIX_CACHE[(scope, source_ids[i], batch_targets[j], mode)] = (leg.distanceMeters, leg.durationSeconds)
-                        _MATRIX_CACHE.setdefault((scope, batch_targets[j], source_ids[i], mode), (leg.distanceMeters, leg.durationSeconds))
+                leg = route_leg(src, targets[j], mode, departure, element)
+                matrix[src, targets[j]] = leg
+                if leg.routeStatus == "OK" and leg.distanceMeters is not None and leg.durationSeconds is not None:
+                    _MATRIX_CACHE[(scope, src, targets[j], mode)] = (leg.distanceMeters, leg.durationSeconds)
+                    _MATRIX_CACHE.setdefault((scope, targets[j], src, mode), (leg.distanceMeters, leg.durationSeconds))
+
+        for src in source_ids:
+            uncached_targets = [
+                b for b in target_ids
+                if src != b and matrix[src, b].routeStatus != "OK"
+            ]
+            for start in range(0, len(uncached_targets), 25):
+                await _query_batch(src, uncached_targets[start:start + 25])
         return matrix
 
     async def quote(self, origin: str, destination: str, mode: str, departure: datetime) -> RouteLeg:
