@@ -58,7 +58,7 @@ def budget_candidates(candidates, prefs, locked):
         if place.canonicalId in locked:
             hint = (
                 "Bấm Sửa điều kiện và tắt “Chỉ xếp lượt ghé có giá trong ngân sách”, hoặc bỏ khóa điểm này."
-                if reason == "MISSING_PRICE"
+                if reason == "NO_PRICE"
                 else "Bấm Sửa điều kiện để tăng ngân sách chuyến đi, tắt ngân sách cứng, hoặc bỏ khóa điểm này."
             )
             raise PlannerError(
@@ -193,6 +193,19 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
             swap_candidates.sort(key=lambda idx: (0 if venue_kind(diversified[idx]) in {"market", "shopping"} else 1, -idx))
             for meal, idx in zip(inject_meals, swap_candidates):
                 diversified[idx] = meal
+        nightlife_pool = [p for p in (coverage + remaining) if venue_kind(p) == "nightlife" and p not in diversified]
+        if nightlife_pool:
+            existing_nightlife = sum(1 for p in diversified if venue_kind(p) == "nightlife")
+            needed_night = max(0, min(len(nightlife_pool), 2 - existing_nightlife))
+            if needed_night > 0:
+                night_swaps = [
+                    i for i in range(len(diversified) - 1, -1, -1)
+                    if diversified[i].canonicalId not in locked
+                    and venue_kind(diversified[i]) not in {"restaurant", "seafood", "nightlife"}
+                ]
+                night_swaps.sort(key=lambda idx: (0 if venue_kind(diversified[idx]) in {"market", "shopping"} else 1, -idx))
+                for bar_place, idx in zip(nightlife_pool[:needed_night], night_swaps):
+                    diversified[idx] = bar_place
         return diversified
     return result
 

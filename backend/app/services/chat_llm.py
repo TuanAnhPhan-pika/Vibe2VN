@@ -560,7 +560,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
     if nxt:
         question, default_sugg = QUESTIONS[nxt]
         clean_ack = ""
-        if llm_reply:
+        if llm_reply and not limit_notes:
             safe_sentences = [
                 s.strip()
                 for s in re.split(r"(?<=[.!?])\s+", llm_reply)

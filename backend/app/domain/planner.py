@@ -233,7 +233,12 @@ async def schedule(
         day_start = current
         day_end = day_start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=prefs.dayEndHour)
         if current >= day_end:
-            raise PlannerError("INVALID_DAY_WINDOW", "Giờ khởi hành phải sớm hơn giờ kết thúc ngày.", 422)
+            raise PlannerError(
+                "INVALID_DAY_WINDOW",
+                "Giờ khởi hành phải sớm hơn giờ kết thúc ngày.",
+                422,
+                action_hint="Bấm Sửa điều kiện để chọn giờ khởi hành sớm hơn hoặc tăng giờ kết thúc mỗi ngày (ví dụ tới 00:00–02:00).",
+            )
         day_span_hours = (day_end - day_start).total_seconds() / 3600.0
         start_id = end_id if to_destination and day_index else origin_id
         location, stops, last_return = start_id, [], None

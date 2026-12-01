@@ -51,13 +51,15 @@ def _make_place(
     weight: int = 1,
     preferred_slot: str | None = None,
 ) -> Place:
+    import zlib
+    coord_seed = zlib.crc32(pid.encode())
     start = day_start.replace(hour=open_hour, minute=0, second=0, microsecond=0)
     end = day_start.replace(hour=close_hour, minute=0, second=0, microsecond=0)
     return Place(
         canonicalId=pid,
         name=name,
         category=category,
-        location=Location(lat=11.94 + (hash(pid) % 100) * 0.0001, lng=108.44),
+        location=Location(lat=11.90 + (coord_seed % 100) * 0.002, lng=108.40 + ((coord_seed // 100) % 100) * 0.002),
         address="Đà Lạt, Lâm Đồng",
         tags=tags or ["explore"],
         businessStatus="OPERATIONAL",
