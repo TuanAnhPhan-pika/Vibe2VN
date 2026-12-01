@@ -8,6 +8,7 @@ from app.errors import PlannerError
 from app.providers.foody import FoodyProvider
 from app.providers.place_evidence import PlaceEvidence
 from app.providers.serpapi_places import SerpApiPlaces
+from app.schemas import Place
 from app.services.intent_parser import plain
 
 
@@ -349,3 +350,35 @@ class PlaceDataPool:
                 raise provider_error
             raise PlannerError("NO_PLACES", "Chưa lấy được địa điểm phù hợp. Hãy thử khu vực khác hoặc kiểm tra nguồn.", 503)
         return list(by_id.values()), warnings
+
+    async def top_up_discover(
+        self, prefs, existing_ids: set[str], search_center, *, need_food: bool = False, need_explore: bool = False,
+    ) -> list[Place]:
+        if self.settings.demo_provider or not self.settings.serp_configured or not hasattr(self.serpapi, "search_named"):
+            return []
+        dietary_set = {plain(d) for d in (prefs.dietaryConstraints or [])}
+        avoid_set = {plain(a) for a in (prefs.avoid or [])}
+        skip_all_meals = "skip_all_meals" in dietary_set
+        no_seafood = "no_seafood" in dietary_set or any("hai san" in x for x in (*dietary_set, *avoid_set))
+        queries: list[str] = []
+        if need_food and not skip_all_meals:
+            queries.append("nhà hàng ăn tối ngon" if no_seafood else "quán ăn đặc sản ngon")
+        if need_explore:
+            queries.append("điểm tham quan đẹp")
+        if not queries:
+            return []
+        batches = await asyncio.gather(
+            *(self.serpapi.search_named(q, prefs, search_center) for q in queries[:2]),
+            return_exceptions=True,
+        )
+        added: dict[str, Place] = {}
+        for batch in batches:
+            if isinstance(batch, Exception):
+                continue
+            for place in batch:
+                if place.canonicalId in existing_ids or place.canonicalId in added:
+                    continue
+                if hasattr(self.places, "register_external"):
+                    self.places.register_external(place)
+                added[place.canonicalId] = place
+        return list(added.values())

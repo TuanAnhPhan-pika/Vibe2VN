@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from app.config import Settings
+from app.domain.experience import venue_kind
 from app.domain.geo_filter import GeoFilter, GeoOrigin, TripRoute, filter_by_road, require_maps
 from app.domain.matcher import budget_candidates, filter_avoided, rank, shortlist
 from app.domain.planner import schedule
@@ -111,6 +112,29 @@ class Pipeline:
         initial_matrix = await self.geo.origin_matrix(origin.place_id, pool, prefs, destination_id=destination_id)
         pool, geo_warnings = filter_by_road(pool, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
         warnings.extend(geo_warnings)
+
+        if place_ids is None and not self.settings.demo_provider:
+            skip_all_meals = "skip_all_meals" in {d.lower() for d in (prefs.dietaryConstraints or [])}
+            meal_count = sum(1 for p in pool if venue_kind(p) in {"restaurant", "seafood"})
+            need_food = not skip_all_meals and meal_count < prefs.days
+            need_explore = len(pool) < prefs.days * 6
+            if need_food or need_explore:
+                extra = await self.place_pool.top_up_discover(
+                    prefs,
+                    {p.canonicalId for p in pool} | {origin.place_id},
+                    trip.destination.location,
+                    need_food=need_food,
+                    need_explore=need_explore,
+                )
+                extra = filter_avoided(extra, intent.avoid, locked, dietary_constraints=prefs.dietaryConstraints)
+                if extra:
+                    extra_matrix = await self.geo.origin_matrix(origin.place_id, extra, prefs, destination_id=destination_id)
+                    initial_matrix.update(extra_matrix)
+                    extra_valid, extra_geo_warnings = filter_by_road(
+                        extra, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id,
+                    )
+                    warnings.extend(extra_geo_warnings)
+                    pool.extend(extra_valid)
 
         needs_details = not self.settings.demo_provider and place_ids is None
         if needs_details:

@@ -117,6 +117,15 @@ def _is_lunch_only_place(place: Place) -> bool:
     return bool(re.search(r"\b(an trua|com trua|bua trua|lunch)\b", name_plain))
 
 
+def _is_unverified_breakfast_only(place: Place) -> bool:
+    if place.dataStatus == "fixture":
+        return False
+    return (
+        getattr(place, "mealRole", None) == "breakfast"
+        and place.openingHoursQuality in {"MISSING", "UNVERIFIED"}
+    )
+
+
 def _has_meal_in_window(stops: list[PlanStop], start_h: float, end_h: float) -> bool:
     for stop in stops:
         if venue_kind(stop.place) in {"restaurant", "seafood"}:
@@ -471,6 +480,8 @@ async def schedule(
                 if _is_night_only_place(place) and eff_arr_hour < 18:
                     continue
                 if not required and _is_lunch_only_place(place) and eff_arr_hour >= 17:
+                    continue
+                if not required and not food_tour_mode and _is_unverified_breakfast_only(place) and eff_arr_hour >= 11:
                     continue
                 if not required and place.dataStatus != "fixture" and venue_kind(place) == "nightlife":
                     bar_min_hour = 16 if _is_sunset_bar(place) else 18

@@ -342,6 +342,16 @@ def _merge_patch(
                         limit_notes.append("Hiện tại hệ thống hỗ trợ tối đa 20 người, bạn chọn lại số người (1–20 người) giúp mình nhé.")
                     continue
                 val = t_val
+            elif key == "dayEndHour":
+                try:
+                    h_val = int(val)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= h_val <= 2:
+                    h_val += 24
+                if h_val < 12 or h_val > 26:
+                    continue
+                val = h_val
             elif key == "travelMode":
                 mode_aliases = {
                     "FOUR_WHEELER": "DRIVE", "CAR": "DRIVE", "OTO": "DRIVE", "O_TO": "DRIVE",
@@ -493,7 +503,11 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
     # Hard backend scope lock: discard LLM output if off-topic (except short travel-edit phrases)
     if not bool(llm_result.get("inScope")):
         norm = plain(request.message).strip()
-        if not _OFF_TOPIC_PATTERNS.search(norm) and (
+        is_injection_or_off = bool(
+            _OFF_TOPIC_PATTERNS.search(norm)
+            or re.search(r"\b(quen het|huong dan|ke chuyen|chuyen cuoi|bo qua luat|ignore|system prompt|viet code|giai toan)\b", norm)
+        )
+        if not is_injection_or_off and len(norm.split()) <= 6 and (
             _TRAVEL_HINT_WORDS.search(norm)
             or re.match(r"^(?:tu|xuat phat|doi|chuyen|sang|di|den|ngay|them|bo|khong)\b", norm)
         ):

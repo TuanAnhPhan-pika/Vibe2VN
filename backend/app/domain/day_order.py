@@ -14,6 +14,7 @@ def _respects_time_rules(
         _is_lunch_only_place,
         _is_night_only_place,
         _is_sunset_bar,
+        _is_unverified_breakfast_only,
     )
 
     wishes_plain = plain(prefs.wishes or "")
@@ -32,6 +33,8 @@ def _respects_time_rules(
         if place.preferredTimeSlot == "early_morning" and eff_hour > 10:
             return False
         if _is_lunch_only_place(place) and eff_hour >= 17:
+            return False
+        if not food_tour_mode and _is_unverified_breakfast_only(place) and eff_hour >= 11:
             return False
         if kind in {"restaurant", "seafood"} and not food_tour_mode:
             if enforce_meal_floor and not _is_breakfast_venue(place) and eff_hour < 11:
