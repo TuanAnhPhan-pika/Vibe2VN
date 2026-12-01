@@ -136,7 +136,8 @@ function StopEvidence({ place, weights, activities, budgetHard }: { place: Place
       const ratingMissing = packageOffer ? packageOffer.rating == null || packageOffer.ratingCount == null : place.rating === null || place.ratingCount === null
       const missing = score === undefined || (key === 'price' && priceMissing) || (key === 'reviews' && ratingMissing)
       const weight = (weights[key] / totalWeight).toLocaleString('vi-VN', { style: 'percent', maximumFractionDigits: 1 })
-      return <div key={key}><dt>{weightLabels[key]} · {weight}</dt><dd>{missing ? 'Chưa có dữ liệu' : Math.round(score * 100) + '/100'}</dd></div>
+      const displayScore = score === undefined ? 0 : Math.round(score > 1 ? score : score * 100)
+      return <div key={key}><dt>{weightLabels[key]} · {weight}</dt><dd>{missing ? 'Chưa có dữ liệu' : displayScore + '/100'}</dd></div>
     })}</dl>
     {!!place.activityMatches?.length && <ul>{[...place.activityMatches].sort((a, b) => b.score - a.score).slice(0, 3).map(match => <li key={match.activityIndex}>
       {activities[match.activityIndex]?.name} · {match.score}/10

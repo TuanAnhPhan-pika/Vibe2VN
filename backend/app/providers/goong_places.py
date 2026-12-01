@@ -6,7 +6,7 @@ from datetime import datetime, time, timedelta
 from app.domain.experience import activity_kind, compositional_search_queries
 from app.errors import PlannerError
 from app.providers.http import ProviderHTTP
-from app.providers.key_health import mark_cooldown, mark_healthy, ordered_keys
+from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy, ordered_keys
 from app.schemas import Location, OpenWindow, Place, Preferences, Source
 from app.services.intent_parser import plain
 from app.timezones import VN
@@ -189,6 +189,13 @@ async def goong_request(http, path: str, params: dict) -> dict:
     if not keys:
         return await http.request("GET", API + path, params={**params, "api_key": ""})
     is_live = isinstance(http, ProviderHTTP)
+    if is_live and all(is_cooled_down("goong", k) for k in keys):
+        raise PlannerError(
+            "PROVIDER_ERROR",
+            "Goong đang giới hạn lượt gọi (HTTP 429). Hãy chờ rồi thử lại hoặc kiểm tra hạn mức.",
+            502,
+            [{"provider": "Goong", "upstreamStatus": 429}],
+        )
     sem = getattr(http, "_goong_sem", None)
     if sem is None:
         sem = asyncio.Semaphore(1 if is_live else 2)
@@ -204,6 +211,15 @@ async def goong_request(http, path: str, params: dict) -> dict:
     last_error: PlannerError | None = None
     retries = 0
     async with sem:
+        if is_live:
+            ordered = [k for k in ordered if not is_cooled_down("goong", k)]
+            if not ordered:
+                raise PlannerError(
+                    "PROVIDER_ERROR",
+                    "Goong đang giới hạn lượt gọi (HTTP 429). Hãy chờ rồi thử lại hoặc kiểm tra hạn mức.",
+                    502,
+                    [{"provider": "Goong", "upstreamStatus": 429}],
+                )
         idx = 0
         while idx < len(ordered):
             key = ordered[idx]
@@ -228,14 +244,14 @@ async def goong_request(http, path: str, params: dict) -> dict:
                 last_error = exc
                 status = exc.details[0].get("upstreamStatus") if exc.details else None
                 if is_live and status in (401, 403, 429):
-                    cooldown = 900.0 if status in (401, 403) else 15.0
+                    cooldown = 900.0 if status in (401, 403) else 30.0
                     mark_cooldown("goong", key, cooldown)
                 if status in (401, 403, 429, 500, 502, 503) and idx + 1 < len(ordered):
                     idx += 1
                     continue
-                if is_live and retries < 2 and status in (429, 502, 503):
+                if is_live and retries < 1 and status in (429, 502, 503):
                     retries += 1
-                    await asyncio.sleep(1.0 * retries)
+                    await asyncio.sleep(1.0)
                     continue
                 raise
     raise last_error or PlannerError("PROVIDER_ERROR", "Goong không phản hồi.", 502)

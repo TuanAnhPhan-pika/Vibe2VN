@@ -101,17 +101,29 @@ def violates_dietary(place: Place, constraints: list[str]) -> bool:
     return False
 
 
+def _norm_unit(val: float) -> float:
+    return max(0.0, min(1.0, val / 100.0 if val > 1.0 else val))
+
+
 def _recompute_score(place: Place, vibe_score: float, prefs: Preferences) -> Place:
     weights = prefs.weights.model_dump()
     total_w = max(1, sum(weights.values()))
-    breakdown = {**place.scoreBreakdown, "vibe": round(max(0.0, min(100.0, vibe_score)), 2)}
+    vibe_unit = _norm_unit(vibe_score)
+    price_unit = _norm_unit(float(place.scoreBreakdown.get("price", 0.0)))
+    reviews_unit = _norm_unit(float(place.scoreBreakdown.get("reviews", 0.0)))
+    proximity_unit = _norm_unit(float(place.scoreBreakdown.get("proximity", 0.0)))
+    breakdown = {
+        **place.scoreBreakdown,
+        "vibe": round(vibe_unit, 3),
+    }
     weighted = (
-        breakdown.get("vibe", 0.0) * weights["vibe"]
-        + breakdown.get("price", 0.0) * weights["price"]
-        + breakdown.get("reviews", 0.0) * weights["reviews"]
-        + breakdown.get("proximity", 0.0) * weights["proximity"]
-    ) / total_w
-    return place.model_copy(update={"scoreBreakdown": breakdown, "score": round(weighted, 2)})
+        vibe_unit * weights["vibe"]
+        + price_unit * weights["price"]
+        + reviews_unit * weights["reviews"]
+        + proximity_unit * weights["proximity"]
+    ) / total_w * 100.0
+    weighted = max(0.0, min(100.0, weighted))
+    return place.model_copy(update={"scoreBreakdown": breakdown, "score": round(weighted, 1)})
 
 
 async def semantic_match_places(
@@ -247,8 +259,9 @@ async def semantic_match_places(
             continue
         if place.canonicalId not in locked and row.get("touristRelevant") is False and len(filtered) > 6:
             continue
-        vibe_score = float(row.get("vibeScore", place.scoreBreakdown.get("vibe", 50.0)))
-        blended_vibe = 0.65 * vibe_score + 0.35 * float(place.scoreBreakdown.get("vibe", vibe_score))
+        existing_vibe_unit = _norm_unit(float(place.scoreBreakdown.get("vibe", 0.5)))
+        llm_vibe_unit = _norm_unit(float(row.get("vibeScore", existing_vibe_unit * 100.0)))
+        blended_vibe = 0.65 * llm_vibe_unit + 0.35 * existing_vibe_unit
         updated = _recompute_score(place, blended_vibe, prefs)
         if place.canonicalId not in locked and row.get("accessibilityOk") is False:
             updated = updated.model_copy(update={"score": round(max(0.0, updated.score - 15.0), 2)})

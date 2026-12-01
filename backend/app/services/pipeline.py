@@ -1,4 +1,4 @@
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 
 from app.config import Settings
 from app.domain.experience import venue_kind
@@ -209,11 +209,22 @@ class Pipeline:
         if prefs.stopsPerDay and len(prefs.stopsPerDay) < prefs.days:
             target_units += pace_units * (prefs.days - len(prefs.stopsPerDay))
         shortlist_limit = min(shortlist_cap, max(20, self.settings.top_n, target_units * 2 + 6, prefs.days * 8 + 6))
-        skip_all_meals = "skip_all_meals" in {d.lower() for d in (prefs.dietaryConstraints or [])}
+        dietary_lower = {d.lower() for d in (prefs.dietaryConstraints or [])}
+        skip_all_meals = "skip_all_meals" in dietary_lower
+        skip_breakfast = "skip_breakfast" in dietary_lower
+        sessions = set(prefs.activeSessions or ["morning", "afternoon", "evening"])
+        start_at = prefs.startAt.astimezone(timezone(timedelta(hours=7))) if prefs.startAt.tzinfo else prefs.startAt
+        wants_breakfast = (
+            not skip_all_meals
+            and not skip_breakfast
+            and "morning" in sessions
+            and (prefs.days >= 2 or start_at.hour < 10)
+        )
         selected = shortlist(
             ranked, locked, shortlist_limit if place_ids is None else None,
             prefer_known_hours=preliminary and self.settings.require_opening_hours, dna=dna if preliminary else None,
             min_restaurants=0 if skip_all_meals else max(4, prefs.days * 2 + 2),
+            min_breakfast=0 if not wants_breakfast else min(5, max(2, prefs.days + 1)),
         )
         if needs_details and selected:
             selected, errors = await self.place_pool.details([p.canonicalId for p in selected], window_prefs)

@@ -115,13 +115,15 @@ def budget_candidates(candidates, prefs, locked):
 
 
 def _is_breakfast_candidate(place: Place) -> bool:
+    if getattr(place, "mealRole", None) == "breakfast":
+        return True
     return bool(
-        re.search(r"\b(phở|bún|cháo|xôi|bánh mì|bánh căn|bánh ướt|bánh cuốn|bánh canh|hủ tiếu|mì quảng|điểm tâm|ăn sáng|lòng gà|bánh bèo)\b", place.name.lower())
-        or re.search(r"\b(pho|bun|chao|xoi|banh mi|banh can|banh uot|banh cuon|banh canh|hu tieu|mi quang|diem tam|an sang|long ga|banh beo)\b", plain(place.name))
+        re.search(r"\b(phở|bún|cháo|xôi|bánh mì|bánh căn|bánh ướt|bánh cuốn|bánh canh|hủ tiếu|mì quảng|điểm tâm|ăn sáng|lòng gà|bánh bèo|dimsum|dim sum)\b", place.name.lower())
+        or re.search(r"\b(pho|bun|chao|xoi|banh mi|banh can|banh uot|banh cuon|banh canh|hu tieu|mi quang|diem tam|an sang|long ga|banh beo|dimsum|dim sum)\b", plain(place.name))
     )
 
 
-def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None, min_restaurants: int = 0):
+def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None, min_restaurants: int = 0, min_breakfast: int = 0):
     if limit is None:
         return ranked
     required = [place for place in ranked if place.canonicalId in locked]
@@ -154,18 +156,36 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None, min_
     if dna is None:
         slots = max(0, limit - len(required))
         chosen = optional[:slots]
+        if min_breakfast > 0 and len(optional) > slots:
+            chosen_ids = {p.canonicalId for p in [*required, *chosen]}
+            bf_count = sum(1 for p in [*required, *chosen] if _is_breakfast_candidate(p))
+            if bf_count < min_breakfast:
+                extra_bf = [
+                    p for p in optional[slots:]
+                    if p.canonicalId not in chosen_ids and _is_breakfast_candidate(p)
+                ][:min_breakfast - bf_count]
+                if extra_bf:
+                    keep = []
+                    dropped = 0
+                    for p in reversed(chosen):
+                        if dropped < len(extra_bf) and not _is_breakfast_candidate(p):
+                            dropped += 1
+                            continue
+                        keep.append(p)
+                    chosen = list(reversed(keep)) + extra_bf
         if min_restaurants > 0 and len(optional) > slots:
+            chosen_ids = {p.canonicalId for p in [*required, *chosen]}
             meal_count = sum(1 for p in [*required, *chosen] if venue_kind(p) in {"restaurant", "seafood"})
             if meal_count < min_restaurants:
                 extra_meals = [
                     p for p in optional[slots:]
-                    if venue_kind(p) in {"restaurant", "seafood"}
+                    if p.canonicalId not in chosen_ids and venue_kind(p) in {"restaurant", "seafood"}
                 ][:min_restaurants - meal_count]
                 if extra_meals:
                     keep = []
                     dropped = 0
                     for p in reversed(chosen):
-                        if dropped < len(extra_meals) and venue_kind(p) not in {"restaurant", "seafood"}:
+                        if dropped < len(extra_meals) and venue_kind(p) not in {"restaurant", "seafood"} and not _is_breakfast_candidate(p):
                             dropped += 1
                             continue
                         keep.append(p)
@@ -210,6 +230,16 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None, min_
         if match is not None:
             coverage.append(match)
             remaining.remove(match)
+    if min_breakfast > 0:
+        cur_bf = sum(1 for p in [*required, *coverage] if _is_breakfast_candidate(p))
+        if cur_bf < min_breakfast:
+            extra_bf = [
+                p for p in by_score
+                if p in remaining and _is_breakfast_candidate(p)
+            ][:min_breakfast - cur_bf]
+            for bf in extra_bf:
+                coverage.append(bf)
+                remaining.remove(bf)
     if min_restaurants > 0:
         cur_meals = sum(1 for p in [*required, *coverage] if venue_kind(p) in {"restaurant", "seafood"})
         if cur_meals < min_restaurants:

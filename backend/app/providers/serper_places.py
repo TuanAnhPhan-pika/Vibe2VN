@@ -1,3 +1,4 @@
+from datetime import timezone, timedelta
 import re
 
 from app.errors import PlannerError
@@ -49,7 +50,12 @@ WISH_ACTIVITY_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\b(?:ban cung|bowling)\b", "khu vui chơi thể thao"),
 )
 
-_FOOD_TOKENS = ("nha hang", "quan an", "hai san", "dac san", "an uong", "am thuc", "an toi", "an trua", "an sang")
+_FOOD_TOKENS = ("nha hang", "quan an", "hai san", "dac san", "an uong", "am thuc", "an toi", "an trua")
+_BREAKFAST_TOKENS = (
+    "an sang", "pho", "bun", "chao", "xoi", "banh mi", "banh cuon",
+    "banh can", "hu tieu", "mi quang", "diem tam", "dimsum", "dim sum",
+)
+_VN_TZ = timezone(timedelta(hours=7))
 _CAFE_TOKENS = ("ca phe", "cafe", "coffee", "tra sua", "bakery", "hoang hon")
 _EXPLORE_TOKENS = (
     "bien", "tham quan", "du lich", "cong vien", "thien nhien", "hai dang", "khu vui choi",
@@ -135,7 +141,16 @@ class SerperPlaces(SerpApiPlaces):
         avoid_set = {plain(a) for a in (prefs.avoid or [])}
         no_seafood = "no_seafood" in dietary_set or any("hai san" in x for x in (*dietary_set, *avoid_set))
         skip_all_meals = "skip_all_meals" in dietary_set
+        skip_breakfast = "skip_breakfast" in dietary_set
+        vegetarian = any(k in item for item in dietary_set for k in ("vegetarian", "vegan", "an chay", "chay"))
         sessions = set(prefs.activeSessions or ["morning", "afternoon", "evening"])
+        start_at = prefs.startAt.astimezone(_VN_TZ) if prefs.startAt.tzinfo else prefs.startAt
+        wants_breakfast = (
+            not skip_all_meals
+            and not skip_breakfast
+            and "morning" in sessions
+            and (prefs.days >= 2 or start_at.hour < 10)
+        )
         wants_evening = prefs.dayEndHour >= 20 and "evening" in sessions
         cafe_hopping_mode = any(k in wishes_positive for k in ("cafe hopping", "ca phe hopping", "quan cafe lien tiep"))
         extra_queries = 0 if prefs.days <= 2 else (1 if prefs.days == 3 else (2 if prefs.days <= 5 else 3))
@@ -181,8 +196,10 @@ class SerperPlaces(SerpApiPlaces):
         wishes_cover_explore = any(matches_tokens(w, _EXPLORE_TOKENS) for w in matched_wishes)
         wishes_cover_night = any(matches_tokens(w, _NIGHT_TOKENS) for w in matched_wishes)
         wishes_cover_cafe = any(matches_tokens(w, _CAFE_TOKENS) for w in matched_wishes)
+        wishes_cover_breakfast = any(matches_tokens(w, _BREAKFAST_TOKENS) for w in matched_wishes)
         reserved_core = (
             (0 if skip_all_meals else 1)  # food (mandatory unless skipped)
+            + (1 if (wants_breakfast and not wishes_cover_breakfast) else 0)
             + (0 if wishes_cover_explore else 1)
             + (1 if (wants_evening and not wishes_cover_night) else 0)
             + (1 if (wants_cafe and not wishes_cover_cafe) else 0)
@@ -215,12 +232,15 @@ class SerperPlaces(SerpApiPlaces):
                 continue
             add(query)
 
-        # Priority 3: Balanced core buckets (Food guaranteed unless skip_all_meals, plus Explore, Cafe, Night)
+        # Priority 3: Balanced core buckets (Food guaranteed unless skip_all_meals, plus Breakfast, Explore, Cafe, Night)
         if not skip_all_meals and len(queries) < effective_limit and not has_bucket(_FOOD_TOKENS):
             if not no_seafood and ("seafood" in tag_set or "hai san" in wishes_positive):
                 add("nhà hàng hải sản ngon")
             else:
                 add("quán ăn đặc sản ngon")
+
+        if wants_breakfast and len(queries) < effective_limit and not has_bucket(_BREAKFAST_TOKENS):
+            add("quán ăn sáng chay ngon" if vegetarian else "quán ăn sáng phở bún ngon")
 
         if len(queries) < effective_limit and not has_bucket(_EXPLORE_TOKENS):
             if ({"sea", "beach"} & tag_set) or "bien" in wishes_positive:

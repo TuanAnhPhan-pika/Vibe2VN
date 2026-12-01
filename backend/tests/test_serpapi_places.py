@@ -525,3 +525,201 @@ def test_serpapi_filters_low_rated_places_and_ai_matching_clamps_duration(monkey
     assert len(matched) == 1
     assert matched[0].visitDurationMinutes <= 90
     assert matched[0].activityWeight == 1
+
+
+def test_serper_build_discover_queries_includes_breakfast_within_ceiling():
+    from app.providers.serper_places import SerperPlaces
+    from app.schemas import ExperienceDNA, Preferences, VideoActivity
+
+    serper = SerperPlaces.__new__(SerperPlaces)
+    prefs = Preferences(
+        origin="origin:hanoi",
+        region="Sa Pa",
+        startAt="2026-12-03T07:00:00+07:00",
+        days=3,
+        dayEndHour=22,
+        wishes="săn mây, ruộng bậc thang, bản làng, lẩu cá hồi",
+    )
+    feats = ["thư thái", "ngoài trời", "thiên nhiên"]
+    dna = ExperienceDNA(
+        scenes=["Sa Pa"],
+        mood=["thư thái"],
+        activities=[
+            VideoActivity(name="Đồi săn mây", tags=["nature", "explore"], startSeconds=0, endSeconds=10, features=feats),
+            VideoActivity(name="Bản Cát Cát", tags=["explore"], startSeconds=10, endSeconds=20, features=feats),
+            VideoActivity(name="Nhà hàng lẩu cá hồi", tags=["food"], startSeconds=20, endSeconds=30, features=feats),
+        ],
+        activityTags=["explore", "food"],
+        aestheticTags=[],
+        unknowns=[],
+        confidence=0.9,
+    )
+    queries = serper._build_discover_queries(dna, ["explore", "food"], prefs, query_limit=6)
+    assert "quán ăn sáng phở bún ngon" in queries
+    assert len(queries) <= 8
+
+
+def test_serper_build_discover_queries_skips_breakfast_when_not_needed_or_vegetarian():
+    from app.providers.serper_places import SerperPlaces
+    from app.schemas import ExperienceDNA, Preferences
+
+    serper = SerperPlaces.__new__(SerperPlaces)
+    dna = ExperienceDNA(scenes=["Sa Pa"], mood=[], activities=[], activityTags=[], aestheticTags=[], unknowns=[], confidence=0.8)
+
+    for kwargs in (
+        {"days": 3, "startAt": "2026-12-03T07:00:00+07:00", "dietaryConstraints": ["skip_breakfast"]},
+        {"days": 3, "startAt": "2026-12-03T07:00:00+07:00", "dietaryConstraints": ["skip_all_meals"]},
+        {"days": 3, "startAt": "2026-12-03T07:00:00+07:00", "activeSessions": ["afternoon", "evening"]},
+        {"days": 1, "startAt": "2026-12-03T11:00:00+07:00"},
+    ):
+        prefs = Preferences(origin="origin:hanoi", region="Sa Pa", **kwargs)
+        queries = serper._build_discover_queries(dna, ["explore", "food"], prefs, query_limit=5)
+        assert not any("ăn sáng" in q.lower() for q in queries), f"Unexpected breakfast query for {kwargs}: {queries}"
+
+    veg_prefs = Preferences(origin="origin:hanoi", region="Sa Pa", startAt="2026-12-03T07:00:00+07:00", days=2, dietaryConstraints=["vegetarian"])
+    veg_queries = serper._build_discover_queries(dna, ["explore", "food"], veg_prefs, query_limit=5)
+    assert "quán ăn sáng chay ngon" in veg_queries
+
+
+def test_shortlist_reserves_breakfast_candidates_above_cutoff():
+    from app.domain.matcher import shortlist
+    from app.schemas import ExperienceDNA, Place, VideoActivity
+
+    bf_names = ["Phở Bò Hà Nội", "Bún Chả Cô Nga", "Bánh Cuốn Nóng Lan", "Xôi Ngon Sapa"]
+    dinner_names = [
+        "Lẩu Cá Hồi A Phủ", "Nhà Hàng Hải Lâm", "Thắng Cố A Quỳnh", "Chợ Tình Quán",
+        "Nhà Hàng Hương Rừng", "Sapa Emotion", "Tiệm Gà Tuk Tuk", "Nhà Hàng Sapa Tv",
+        "Chạm Quán Sapa", "Nhà Hàng Cầu Mây",
+    ]
+    places = [
+        Place(
+            canonicalId=f"dinner-{i}",
+            name=dinner_names[i],
+            category="restaurant",
+            tags=["food"],
+            location={"lat": 22.33 + i * 0.001, "lng": 103.84},
+            score=90.0 - i,
+            dataStatus="live",
+            sources=[],
+        )
+        for i in range(10)
+    ] + [
+        Place(
+            canonicalId=f"bf-{i}",
+            name=bf_names[i],
+            category="restaurant",
+            tags=["food"],
+            mealRole="breakfast",
+            location={"lat": 22.34 + i * 0.001, "lng": 103.85},
+            score=35.0 - i,
+            dataStatus="live",
+            sources=[],
+        )
+        for i in range(4)
+    ]
+    feats = ["ấm áp", "trong nhà", "ấm cúng"]
+    dna = ExperienceDNA(
+        scenes=["Sa Pa"],
+        mood=[],
+        activities=[VideoActivity(name="Nhà hàng lẩu cá hồi", tags=["food"], startSeconds=0, endSeconds=10, features=feats)],
+        activityTags=["food"],
+        aestheticTags=[],
+        unknowns=[],
+        confidence=0.9,
+    )
+    selected_dna = shortlist(places, set(), 8, dna=dna, min_restaurants=4, min_breakfast=3)
+    bf_ids = [p.canonicalId for p in selected_dna if p.canonicalId.startswith("bf-")]
+    assert len(bf_ids) == 3
+
+    selected_plain = shortlist(places, set(), 8, dna=None, min_restaurants=4, min_breakfast=3)
+    bf_ids_plain = [p.canonicalId for p in selected_plain if p.canonicalId.startswith("bf-")]
+    assert len(bf_ids_plain) == 3
+
+
+def test_ai_matching_recompute_score_keeps_vibe_unit_scale(monkeypatch):
+    from unittest.mock import AsyncMock
+    import asyncio
+    import json
+    from app.services import ai_matching
+    from app.schemas import ExperienceDNA, Place, Preferences
+
+    prefs = Preferences(origin="origin:hanoi", region="Sa Pa", startAt="2026-12-03T07:00:00+07:00", days=2)
+    spot = Place(
+        canonicalId="sapa-cloud",
+        name="Biển Mây Ô Quý Hồ",
+        category="destination",
+        tags=["nature", "explore"],
+        rating=4.5,
+        ratingCount=230,
+        location={"lat": 22.35, "lng": 103.78},
+        score=55.0,
+        scoreBreakdown={"vibe": 0.67, "price": 0.0, "reviews": 0.78, "proximity": 0.99},
+        dataStatus="live",
+        sources=[],
+    )
+
+    from app.config import Settings
+    from app.providers.http import ProviderHTTP
+    http = ProviderHTTP(Settings(demo_provider=False, groq_api_key="test-key"))
+    fake_llm = json.dumps({
+        "items": [{
+            "id": "sapa-cloud",
+            "dietaryOk": True,
+            "accessibilityOk": True,
+            "vibeScore": 88,
+            "preferredTimeSlot": "morning",
+            "visitDurationMinutes": 90,
+            "activityWeight": 1,
+            "mealRole": "none",
+            "touristRelevant": True,
+            "reason": "Săn mây đẹp",
+        }]
+    })
+    monkeypatch.setattr(ai_matching, "request_groq_json", AsyncMock(return_value=fake_llm))
+    dna = ExperienceDNA(scenes=["Sa Pa"], mood=[], activities=[], activityTags=[], aestheticTags=[], unknowns=[], confidence=0.8)
+
+    async def _run():
+        try:
+            return await ai_matching.semantic_match_places([spot], dna, prefs, http, set())
+        finally:
+            await http.close()
+
+    matched = asyncio.run(_run())
+    assert len(matched) == 1
+    assert 0.0 <= matched[0].scoreBreakdown["vibe"] <= 1.0
+    assert 0.7 <= matched[0].scoreBreakdown["vibe"] <= 0.9
+    assert 50.0 <= matched[0].score <= 90.0
+
+
+def test_goong_request_fails_fast_when_keys_cooled_down(monkeypatch):
+    import asyncio
+    import pytest
+    from app.config import Settings
+    from app.errors import PlannerError
+    from app.providers.goong_places import goong_request
+    from app.providers.http import ProviderHTTP
+    from app.providers.key_health import mark_cooldown, mark_healthy
+
+    http = ProviderHTTP(Settings(demo_provider=False, goong_api_key="test-goong-key"))
+    called = False
+
+    async def _fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr(http, "request", _fail_if_called)
+    mark_cooldown("goong", "test-goong-key", 30.0)
+    try:
+        async def _run():
+            try:
+                return await goong_request(http, "/Direction", {"origin": "1,1", "destination": "2,2"})
+            finally:
+                await http.close()
+
+        with pytest.raises(PlannerError) as exc_info:
+            asyncio.run(_run())
+        assert exc_info.value.details[0]["upstreamStatus"] == 429
+        assert called is False
+    finally:
+        mark_healthy("goong", "test-goong-key")
