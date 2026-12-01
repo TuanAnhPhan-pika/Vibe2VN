@@ -5,6 +5,7 @@ import { api, ApiError } from '../api/client'
 import { emptyDraft, sampleDraft, ready, nextDraftField, modeName, transportName, date, money, km, maxRoadKm } from '../state'
 import { Preferences } from '../components/Preferences'
 import { TripConfirmSlip } from '../components/TripConfirmSlip'
+import { PlanProgressCard } from '../components/PlanProgressCard'
 import { Modal } from '../components/Modal'
 import { StartupSplash } from '../components/StartupSplash'
 import { Results } from './Results'
@@ -170,6 +171,7 @@ export default function TripWizard() {
   const [statusError, setStatusError] = useState(false)
   const [busy, setBusy] = useState(false)
   const [busyText, setBusyText] = useState('')
+  const [busyMode, setBusyMode] = useState<'chat' | 'generate' | 'replan'>('chat')
   const [error, setError] = useState<ApiError | null>(null)
   const [versions, setVersions] = useState<Plan[]>([])
   const [modal, setModal] = useState<'preferences' | 'sources' | 'help' | 'new' | 'video-link' | null>(null)
@@ -207,10 +209,10 @@ export default function TripWizard() {
   useEffect(() => { if (highlightPlan && !waitingMustVisitTiming) setSlipOpened(true) }, [highlightPlan, waitingMustVisitTiming])
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'instant' }) }, [messages, busy, error, showSlip])
 
-  async function run(task: (signal: AbortSignal) => Promise<void>, text: string, retry: () => void) {
+  async function run(task: (signal: AbortSignal) => Promise<void>, text: string, retry: () => void, mode: 'chat' | 'generate' | 'replan' = 'chat') {
     if (active.current) return
     const controller = new AbortController(); active.current = controller
-    setBusy(true); setBusyText(text); setError(null); retryAction.current = retry
+    setBusyMode(mode); setBusy(true); setBusyText(text); setError(null); retryAction.current = retry
     try { await task(controller.signal) }
     catch (err) { if (!(err instanceof DOMException && err.name === 'AbortError')) setError(err instanceof ApiError ? err : new ApiError(err instanceof Error ? err.message : 'Yêu cầu chưa hoàn tất.')) }
     finally { active.current = null; setBusy(false) }
@@ -240,11 +242,11 @@ export default function TripWizard() {
       acceptPlan(await api.generate(normalizedPrefs, attached, link, signal))
       setPlannedVideo(attached)
       setPlannedLink(link)
-    }, status?.demo ? 'Đang lập và kiểm tra lịch minh họa…' : (attached || link ? 'Đang phân tích video, tìm địa điểm và kiểm tra lịch trình…' : 'Đang tìm địa điểm và kiểm tra lịch trình…'), () => generate(normalizedPrefs, attached, link))
+    }, status?.demo ? 'Đang lập và kiểm tra lịch minh họa…' : (attached || link ? 'Đang phân tích video, tìm địa điểm và kiểm tra lịch trình…' : 'Đang tìm địa điểm và kiểm tra lịch trình…'), () => generate(normalizedPrefs, attached, link), 'generate')
   }
   function replan(action: ReplanAction) {
     if (!lastPlan) return
-    void run(async signal => { acceptPlan(await api.replan(lastPlan, action, signal)) }, 'Đang kiểm tra lại tuyến đường và giờ mở cửa…', () => replan(action))
+    void run(async signal => { acceptPlan(await api.replan(lastPlan, action, signal)) }, 'Đang kiểm tra lại tuyến đường và giờ mở cửa…', () => replan(action), 'replan')
   }
   function send(text = input, echo = true) {
     if (!text.trim() || busy || active.current) return
@@ -274,6 +276,7 @@ export default function TripWizard() {
       if (!reply.readyToPlan && !(reply.replanAction && lastPlan)) add('assistant', reply.reply)
       if (reply.replanAction && lastPlan) {
         const action = reply.replanAction
+        setBusyMode('replan')
         setBusyText('Đang kiểm tra lại tuyến đường và giờ mở cửa…')
         retryAction.current = () => replan(action)
         acceptPlan(await api.replan(lastPlan, action, signal))
@@ -505,7 +508,16 @@ export default function TripWizard() {
           videoLabel={videoLabel}
           onSubmit={triggerReplan}
         />}
-        {busy && <div className="busy" role="status"><LoaderCircle size={17} className="spinner" /><span>{busyText}</span></div>}
+        {busy && (busyMode === 'generate' || busyMode === 'replan' ? (
+          <PlanProgressCard
+            mode={busyMode}
+            hasVideo={Boolean(video || sourceLink)}
+            region={draft.region}
+            onCancel={() => active.current?.abort()}
+          />
+        ) : (
+          <div className="busy" role="status"><LoaderCircle size={17} className="spinner" /><span>{busyText}</span></div>
+        ))}
         {error && <div className="error-box" role="alert">
           <div className="error-box-head">
             <span className="error-badge">{error.code === 'NETWORK_ERROR' ? 'Mất kết nối' : error.retryable ? 'Tạm thời' : 'Cần kiểm tra'}</span>
