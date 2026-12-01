@@ -1048,7 +1048,7 @@ def test_merge_patch_hardens_start_at_enums_and_walk_fallback():
             "pace": "super_fast",
             "tripEnd": "somewhere",
         },
-        message="đi chơi 2 ngày bằng đi bộ",
+        message="đi chơi 2 ngày 05/12 bằng đi bộ",
     )
     assert merged.origin == "TP.HCM"
     assert merged.region == "Đà Lạt"
@@ -1482,3 +1482,37 @@ def test_wishes_dna_without_video_respects_vegetarian_and_skip_meals():
 
     skip_dna = _fallback_dna_from_wishes("ăn uống, tham quan Đại Nội", "Huế", 21, dietary_constraints=["skip_all_meals"])
     assert not any("ẩm thực" in a.name.lower() for a in skip_dna.activities)
+
+
+def test_merge_patch_ignores_hallucinated_start_at_when_user_omits_date():
+    from app.services.chat_llm import _merge_patch
+
+    msg_no_date = "đi Vũng Tàu 1 ngày từ TP.HCM bằng ô tô, đi tới 22h, 2 triệu, 2 người, thích biển, hải sản và cà phê ngắm hoàng hôn"
+    draft = _merge_patch(
+        ChatDraft(),
+        {
+            "origin": "TP.HCM",
+            "region": "Vũng Tàu",
+            "startAt": "2026-12-02T00:19:00+07:00",
+            "days": 1,
+            "dayEndHour": 22,
+            "travelMode": "DRIVE",
+            "budgetVnd": 2_000_000,
+            "travelers": 2,
+            "wishes": "biển, hải sản, cà phê ngắm hoàng hôn",
+        },
+        message=msg_no_date,
+    )
+    assert draft.startAt is None
+    assert draft.region == "Vũng Tàu"
+    assert draft.dayEndHour == 22
+    assert draft.budgetVnd == 2_000_000
+
+    # When user actually specifies a date or departure time, startAt IS kept
+    for msg_with_date in (
+        "đi Vũng Tàu ngày mai từ TP.HCM",
+        "đi Vũng Tàu 05/12/2026 từ TP.HCM",
+        "đi Đà Lạt từ TP.HCM, khởi hành lúc 23h",
+    ):
+        kept = _merge_patch(ChatDraft(), {"startAt": "2026-12-05T07:00:00+07:00"}, message=msg_with_date)
+        assert kept.startAt is not None, msg_with_date

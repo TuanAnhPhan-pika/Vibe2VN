@@ -175,6 +175,7 @@ def _build_prompt(request: ChatRequest) -> str:
         "Lưu ý: các câu ngắn chỉnh điều kiện chuyến đi như 'từ Hà Nội', 'đổi sang ô tô', '3 ngày', '2 triệu' LUÔN là inScope=true.\n"
         "2. Nếu liên quan du lịch (inScope=true): trích xuất mọi thông tin có trong câu nói vào draftPatch "
         "(chỉ điền trường có căn cứ rõ, giữ null cho trường chưa nói). "
+        "TUYỆT ĐỐI KHÔNG tự điền startAt bằng thời điểm hiện tại nếu người dùng chưa nói ngày/giờ khởi hành — giữ startAt=null. "
         "Chú ý: 'củ'/'tr'/'triệu' -> VND (vd 5 củ = 5000000); 'cuối tuần'/'ngày mai'/'30-11' -> ISO +07:00; "
         "'tự túc' -> self, 'thuê xe' -> rental, 'đặt xe' -> booked; "
         "tách người lớn/trẻ em/người già vào partyComposition (có người già -> pace='relaxed'); "
@@ -351,6 +352,27 @@ _MUST_VISIT_INTENT_RE = re.compile(
     r"\b(bat buoc|nhat dinh|phai ghe|phai di|khong the bo qua|must visit|must-visit|chac chan di|chac chan ghe)\b"
 )
 
+_DAY_END_CLAUSE_RE = re.compile(
+    r"\b(?:di\s+toi|choi\s+toi|toi|den|ket\s+thuc(?:\s+ngay)?(?:\s+luc)?)\s+\d{1,2}\s*(?::|h|gio)\s*(?:\d{2})?\b"
+)
+_START_DATE_CUE_RE = re.compile(
+    r"\b\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?\b"
+    r"|\b\d{4}-\d{2}-\d{2}\b"
+    r"|\bngay\s+\d{1,2}\b"
+    r"|\b(hom nay|ngay mai|ngay kia|ngay mot|cuoi tuan|tuan sau|tuan toi|thang sau|thang toi|"
+    r"thu\s*[2-7]|thu\s+(?:hai|ba|tu|nam|sau|bay)|chu nhat|"
+    r"sang nay|trua nay|chieu nay|toi nay|dem nay|sang mai|trua mai|chieu mai|toi mai|dem mai)\b"
+    r"|\b(?:khoi hanh|xuat phat|bat dau|di luc)\s+(?:luc\s+)?\d{1,2}\s*(?::|h|gio)\b"
+)
+
+
+def _has_start_date_cue(message: str) -> bool:
+    norm = _DAY_END_CLAUSE_RE.sub(" ", plain(message).strip())
+    if _START_DATE_CUE_RE.search(norm):
+        return True
+    cleaned = re.sub(r"\b(?:hoa|khuyen|thoai)\s+mai\b|\bmai\s+(?:hien|nha)\b", " ", norm)
+    return bool(re.search(r"\bmai\b", cleaned))
+
 
 def _merge_patch(
     base_draft: ChatDraft, patch: dict, *, message: str = "", limit_notes: list[str] | None = None,
@@ -370,6 +392,8 @@ def _merge_patch(
                 if not val:
                     continue
             elif key == "startAt":
+                if message and not _has_start_date_cue(message):
+                    continue
                 try:
                     val = parse_date(str(val).strip())
                 except Exception:
