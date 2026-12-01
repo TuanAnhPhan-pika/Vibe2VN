@@ -94,7 +94,7 @@ def _attraction_subkind(place: Place) -> str | None:
 
 
 def _canonical_place_slug(name: str) -> str:
-    return re.sub(r"^(?:bai tam|bai bien|bai|cong chua|cong|khu du lich)\s+", "", plain(name).strip()).strip()
+    return re.sub(r"^(?:bai tam|bai bien|bai|bien|cong chua|cong|khu du lich)\s+", "", plain(name).strip()).strip()
 
 
 def _is_temple_cluster_place(place: Place) -> bool:

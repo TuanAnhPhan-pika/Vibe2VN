@@ -610,7 +610,7 @@ def chat(request):
     ready_suggestions = (
         [*island_suggestion, "Ưu tiên tham quan & cảnh đẹp", "Ưu tiên yên tĩnh, thiên nhiên"]
         if skip_or_veg
-        else [*island_suggestion, "Ưu tiên yên tĩnh, cà phê và biển", "Ưu tiên ẩm thực địa phương"]
+        else [*island_suggestion, "Ưu tiên yên tĩnh, cà phê và cảnh đẹp", "Ưu tiên ẩm thực địa phương"]
     )
     return {
         "reply": f"{island_note}Mình đã có đủ điều kiện chuyến đi. Gửi video rồi bấm Tạo lịch ngay bên dưới.",

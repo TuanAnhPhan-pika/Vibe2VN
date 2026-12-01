@@ -466,6 +466,16 @@ def _merge_patch(
                 if val not in ("DRIVE", "TWO_WHEELER", "WALK"):
                     continue
             data[key] = val
+    if message:
+        if m_end := re.search(
+            r"\b(?:di\s+toi|choi\s+toi|den|toi|ket\s+thuc(?:\s+ngay)?(?:\s+luc)?)\s+(\d{1,2})\s*(?::|h|gio)(?:\s*\d{2})?(?:\s*(sang|dem|khuya))?\b",
+            plain(message),
+        ):
+            explicit_end = int(m_end[1])
+            if explicit_end <= 2 or (m_end[2] and explicit_end <= 5):
+                explicit_end += 24
+            if 10 <= explicit_end <= 26 and (patch.get("dayEndHour") is None or data.get("dayEndHour") == 22):
+                data["dayEndHour"] = explicit_end
     if not data.get("travelMode") and message:
         msg_plain = plain(message)
         if re.search(r"\b(di bo|walking|bo hanh)\b", msg_plain) and not re.search(r"\b(xe may|o to|xe hoi)\b", msg_plain):
@@ -756,7 +766,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
     default_ready_suggs = (
         ["Ưu tiên tham quan & cảnh đẹp", "Ưu tiên yên tĩnh, thiên nhiên"]
         if skip_or_veg
-        else ["Ưu tiên yên tĩnh, cà phê và biển", "Ưu tiên ẩm thực địa phương"]
+        else ["Ưu tiên yên tĩnh, cà phê và cảnh đẹp", "Ưu tiên ẩm thực địa phương"]
     )
     return {
         "reply": f"{limit_prefix}{island_note}{llm_reply or 'Mình đã có đủ điều kiện chuyến đi. Gửi video hoặc bấm Tạo lịch ngay nhé.'}",

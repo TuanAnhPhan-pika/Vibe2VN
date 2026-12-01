@@ -236,7 +236,7 @@ async def replan(request, pipeline):
     changes = []
     for pid, stop in old_stops.items():
         if pid not in new_stops:
-            changes.append({"type": "remove", "placeId": pid, "name": stop.place.name, "reason": "Đã tính lại theo yêu cầu, tuyến và giờ mở cửa."})
+            changes.append({"type": "remove", "placeId": pid, "name": stop.place.name, "reason": "Bỏ khỏi lịch mới do thay đổi thời gian di chuyển hoặc giờ mở cửa."})
         elif new_stops[pid].arriveAt != stop.arriveAt:
             changes.append({"type": "reorder", "placeId": pid, "name": stop.place.name, "from": stop.arriveAt.isoformat(), "to": new_stops[pid].arriveAt.isoformat(), "reason": "Cập nhật ETA theo tuyến, phương tiện và khung giờ mở cửa."})
     for pid, stop in new_stops.items():
@@ -247,6 +247,7 @@ async def replan(request, pipeline):
         changes.append({"type": "replace", "fromPlaceId": place_id, "toPlaceId": replacement.canonicalId,
                         "reason": f"Đã thay {old_stops[place_id].place.name} bằng {replacement.name} theo yêu cầu và giữ nguyên các điểm còn lại."})
     else:
-        changes.append({"type": request.action, "placeId": place_id, "reason": f"Đã truy vấn lại dữ liệu vận hành và tính lại các chặng bằng {prefs.travelMode}."})
+        mode_vi = {"DRIVE": "Ô tô", "TWO_WHEELER": "Xe máy", "WALK": "Đi bộ"}.get(prefs.travelMode, prefs.travelMode)
+        changes.append({"type": request.action, "placeId": place_id, "reason": f"Đã truy vấn lại dữ liệu vận hành và tính lại các chặng bằng {mode_vi}."})
     fresh.changes = changes
     return fresh

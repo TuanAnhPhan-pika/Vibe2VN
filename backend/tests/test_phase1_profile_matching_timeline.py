@@ -1472,6 +1472,8 @@ async def test_replan_set_mode_preserves_v1_pool_and_stops(monkeypatch):
     assert called["travelMode"] == "TWO_WHEELER"
     assert set(called["preferred_ids"]) == {"goong:s1", "goong:s2"}
     assert fresh.itineraryVersion == 2
+    assert "Xe máy" in fresh.changes[-1]["reason"]
+    assert "TWO_WHEELER" not in fresh.changes[-1]["reason"]
 
 
 def test_wishes_dna_without_video_respects_vegetarian_and_skip_meals():
@@ -1516,3 +1518,16 @@ def test_merge_patch_ignores_hallucinated_start_at_when_user_omits_date():
     ):
         kept = _merge_patch(ChatDraft(), {"startAt": "2026-12-05T07:00:00+07:00"}, message=msg_with_date)
         assert kept.startAt is not None, msg_with_date
+
+
+def test_beach_slug_dedup_and_explicit_day_end_hour_21():
+    from app.domain.planner import _canonical_place_slug
+    from app.services.chat_llm import _merge_patch
+
+    assert _canonical_place_slug("Bãi biển Mỹ Khê") == _canonical_place_slug("Biển Mỹ Khê") == "my khe"
+    draft = _merge_patch(
+        ChatDraft(),
+        {"origin": "Đà Nẵng", "region": "Đà Nẵng", "dayEndHour": 22},
+        message="Đi Đà Nẵng ngày 05/12/2026 từ 8h đến 21h",
+    )
+    assert draft.dayEndHour == 21
