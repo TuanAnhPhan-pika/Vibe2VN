@@ -1073,3 +1073,64 @@ def test_generic_cho_dem_not_truncated_to_must_visit_cho():
     assert is_generic_category_phrase("chợ") is True
     assert split_place_and_timing("chợ đêm") == ("chợ đêm", None)
     assert split_place_and_timing("chợ đêm Phú Quốc") == ("chợ đêm Phú Quốc", None)
+
+
+@pytest.mark.asyncio
+async def test_gemini_timeout_marks_model_cooldown_and_skips_second_key(monkeypatch):
+    from app.config import Settings
+    from app.errors import PlannerError
+    from app.providers import key_health
+    from app.providers.http import ProviderHTTP
+    from app.services import gemini_vision
+
+    key_health.reset_health()
+    monkeypatch.setattr(gemini_vision, "_PREFERRED_GEMINI_MODEL", None)
+    calls: list[tuple[str, str]] = []
+
+    class FakeHTTP(ProviderHTTP):
+        async def request(self, method, url, **kwargs):
+            model = url.split("/models/")[1].split(":")[0]
+            key = kwargs["headers"]["x-goog-api-key"]
+            calls.append((model, key))
+            if model == "gemini-3.5-flash-lite":
+                raise PlannerError("PROVIDER_UNAVAILABLE", "Timeout", 503)
+            return {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"ok":true}'}]}}]}
+
+    http = FakeHTTP(Settings(demo_provider=False, gemini_api_key="k1,k2", gemini_model="gemini-3.5-flash-lite"))
+    try:
+        out = await gemini_vision.request_gemini_json([{"text": "hi"}], http, {"type": "object"}, "inst")
+        assert out == '{"ok":true}'
+        # k1 timed out on gemini-3.5-flash-lite -> k2 on gemini-3.5-flash-lite must be skipped immediately
+        assert ("gemini-3.5-flash-lite", "k1") in calls
+        assert ("gemini-3.5-flash-lite", "k2") not in calls
+        assert calls[-1][0] != "gemini-3.5-flash-lite"
+    finally:
+        await http.close()
+
+
+@pytest.mark.asyncio
+async def test_invalid_day_window_fails_fast_before_calling_providers(monkeypatch):
+    from app.config import Settings
+    from app.errors import PlannerError
+    from app.services.pipeline import Pipeline
+
+    pipe = Pipeline(Settings(demo_provider=False, goong_api_key="g1"))
+
+    async def boom(*args, **kwargs):
+        raise AssertionError("Should not call check_trip before _validate_day_window")
+
+    monkeypatch.setattr(pipe, "check_trip", boom)
+    bad_prefs = Preferences(
+        origin="Phú Quốc", region="Phú Quốc",
+        startAt=datetime(2026, 12, 3, 23, 0, tzinfo=VN),
+        days=2, dayEndHour=22, travelMode="TWO_WHEELER", tripEnd="destination",
+        budgetVnd=3_000_000, travelers=2,
+    )
+    try:
+        with pytest.raises(PlannerError) as exc_info:
+            await pipe.generate(bad_prefs)
+        assert exc_info.value.code == "INVALID_DAY_WINDOW"
+        assert exc_info.value.status == 422
+        assert exc_info.value.action_hint
+    finally:
+        await pipe.close()

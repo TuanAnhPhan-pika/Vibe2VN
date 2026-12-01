@@ -358,6 +358,8 @@ async def request_gemini_json(content, http, schema, instructions, *, timeout=15
     raw = None
     last_error: PlannerError | None = None
     for idx, (api_key, model) in enumerate(attempts):
+        if is_live and idx > 0 and is_cooled_down("gemini", api_key, scope=model):
+            continue
         try:
             kwargs = {"max_attempts": 1} if is_live else {}
             raw = await http.request(
@@ -386,7 +388,7 @@ async def request_gemini_json(content, http, schema, instructions, *, timeout=15
                     mark_cooldown("gemini", api_key, 60.0, scope=model)
                 elif upstream in (401, 403):
                     mark_cooldown("gemini", api_key, 900.0, scope=model)
-                elif upstream == 503:
+                elif upstream == 503 or exc.code == "PROVIDER_UNAVAILABLE":
                     mark_cooldown("gemini", "*", 45.0, scope=model)
                     mark_cooldown("gemini", api_key, 45.0, scope=model)
             if (upstream in (401, 403, 404, 429, 503) or exc.code == "PROVIDER_UNAVAILABLE") and idx + 1 < len(attempts):

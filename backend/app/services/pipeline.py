@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.config import Settings
 from app.domain.experience import venue_kind
@@ -29,6 +29,18 @@ from app.services.place_pool import PlaceDataPool, resolve_locked
 from app.services.place_tagger import tag_places_with_ai
 from app.services.video_understanding import understand_video
 from app.timezones import VN
+
+
+def _validate_day_window(prefs: Preferences) -> None:
+    day_start = prefs.startAt.astimezone(VN)
+    day_end = day_start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=prefs.dayEndHour)
+    if day_start >= day_end:
+        raise PlannerError(
+            "INVALID_DAY_WINDOW",
+            "Giờ khởi hành phải sớm hơn giờ kết thúc ngày.",
+            422,
+            action_hint="Bấm Sửa điều kiện để chọn giờ khởi hành sớm hơn hoặc tăng giờ kết thúc mỗi ngày (ví dụ tới 00:00–02:00).",
+        )
 
 
 class Pipeline:
@@ -65,6 +77,7 @@ class Pipeline:
         return filter_by_road(places, origin.place_id, matrix, prefs, set())
 
     async def generate(self, prefs, upload=None, dna=None, version=1, changes=None, *, video_url=None, video_source=None):
+        _validate_day_window(prefs)
         require_maps(self.settings)
         trip = await self.check_trip(prefs)
         if dna is None:
@@ -92,6 +105,7 @@ class Pipeline:
         version: int = 1, changes: list[dict] | None = None, place_ids: list[str] | None = None,
         trip: TripRoute | None = None, preferred_ids: set[str] | None = None,
     ) -> Plan:
+        _validate_day_window(prefs)
         intent = parse_wishes(prefs)  # B
         trip = trip or await self.check_trip(prefs)  # C
         origin = GeoOrigin(trip.origin.id, trip.origin.location)
