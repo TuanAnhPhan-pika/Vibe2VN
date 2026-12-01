@@ -4,6 +4,7 @@ import type { Draft, Message, Plan, Preferences as PreferenceValues, Providers, 
 import { api, ApiError } from '../api/client'
 import { emptyDraft, sampleDraft, ready, nextDraftField, modeName, transportName, date, money, km, maxRoadKm } from '../state'
 import { Preferences } from '../components/Preferences'
+import { TripConfirmSlip } from '../components/TripConfirmSlip'
 import { Modal } from '../components/Modal'
 import { StartupSplash } from '../components/StartupSplash'
 import { Results } from './Results'
@@ -187,19 +188,11 @@ export default function TripWizard() {
   const canReplan = lastPlan && video === plannedVideo && sourceLink === plannedLink &&
     draft.useDemoVideo === lastPlan.preferences.useDemoVideo
   const completeDraft = ready(draft) ? draft : null
-  const hasVideo = Boolean(video || sourceLink || draft.useDemoVideo)
   const canSubmit = !busy && completeDraft !== null
   const highlightPlan = canSubmit && (!canReplan || JSON.stringify(draft) !== JSON.stringify(lastPlan?.preferences))
-  let planNotice = ''
-  if (highlightPlan) {
-    planNotice = canReplan
-      ? 'Bấm Tính lại lịch để áp dụng điều kiện mới.'
-      : hasVideo
-        ? 'Mình đã nhận đủ thông tin và video. Bạn có thể nhắn thêm yêu cầu cụ thể hoặc bấm Tạo lịch ngay bên dưới nhé.'
-        : 'Mình đã nhận đủ điều kiện chuyến đi. Bạn có thể gửi thêm video/mong muốn hoặc bấm Tạo lịch ngay bên dưới nhé.'
-  }
-  const notice: Message | null = planNotice ? { id: 'plan-notice', role: 'assistant', text: planNotice } : null
-  const visibleMessages = notice ? [...messages, notice] : messages
+  const [slipOpened, setSlipOpened] = useState(false)
+  const showSlip = highlightPlan || (slipOpened && !lastPlan)
+  const videoLabel = video ? video.name : sourceLink ? (sourcePlatform?.platform || sourceLink) : draft.useDemoVideo ? 'Video minh họa (MOCK)' : null
   const sourceLabel = statusError ? 'Chưa kết nối backend' : !status ? 'Đang kiểm tra kết nối' : status.demo ? 'Chế độ mẫu · MOCK' : 'Nguồn API · xem trạng thái'
   const conflicts = placeConflicts(error)
   const routeRange = useTripDistance(draft, field === 'maxOneWayKm' && !modal)
@@ -210,7 +203,8 @@ export default function TripWizard() {
   }
   async function loadStatus() { try { setStatus(await api.status()); setStatusError(false) } catch { setStatusError(true) } }
   useEffect(() => { return () => active.current?.abort() }, [])
-  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'instant' }) }, [messages, busy, error, planNotice])
+  useEffect(() => { if (highlightPlan) setSlipOpened(true) }, [highlightPlan])
+  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'instant' }) }, [messages, busy, error, showSlip])
 
   async function run(task: (signal: AbortSignal) => Promise<void>, text: string, retry: () => void) {
     if (active.current) return
@@ -221,7 +215,7 @@ export default function TripWizard() {
     finally { active.current = null; setBusy(false) }
   }
   function acceptPlan(plan: Plan) {
-    setVersions(prev => [...prev, plan]); setViewVersion(null); setDraft(plan.preferences)
+    setVersions(prev => [...prev, plan]); setViewVersion(null); setDraft(plan.preferences); setSlipOpened(false)
     const modeChip = plan.preferences.travelMode === 'TWO_WHEELER' ? 'Đổi sang ô tô' : 'Đổi sang xe máy'
     setSuggestions(['Kéo dài tới 00:00', 'Thêm bar chill & ăn đêm', modeChip, 'Tính lại lịch'])
     setMobileView('plan')
@@ -480,9 +474,9 @@ export default function TripWizard() {
             </button>}
           </div>
         </div>
-        {visibleMessages.map(message => <div className={`message ${message.role}`} key={message.id}>
+        {messages.map(message => <div className={`message ${message.role}`} key={message.id}>
           <div className="message-content">
-            <p className={'message-text' + (message === notice && highlightPlan ? ' plan-ready' : '')}>{message.text}</p>
+            <p className="message-text">{message.text}</p>
             {message.plan && <div className="plan-chat-card">
               <div>
                 <strong>{message.plan.preferences.region} · {message.plan.preferences.days} ngày (V{message.plan.itineraryVersion})</strong>
@@ -494,6 +488,15 @@ export default function TripWizard() {
             </div>}
           </div>
         </div>)}
+        {showSlip && <TripConfirmSlip
+          draft={draft}
+          onChange={setDraft}
+          canSubmit={canSubmit}
+          busy={busy}
+          isReplan={Boolean(canReplan)}
+          videoLabel={videoLabel}
+          onSubmit={triggerReplan}
+        />}
         {busy && <div className="busy" role="status"><LoaderCircle size={17} className="spinner" /><span>{busyText}</span></div>}
         {error && <div className="error-box" role="alert">
           <div className="error-box-head">
@@ -701,6 +704,6 @@ export default function TripWizard() {
     {modal === 'preferences'  && <Modal title="Điều kiện chuyến đi" onClose={() => setModal(null)}><Preferences value={draft} disabled={busy} onSave={savePreferences} /></Modal>}
     {modal === 'sources' && <Modal title="Nguồn dữ liệu" onClose={() => setModal(null)}><p>{status?.demo ? 'Đang ở chế độ MOCK. Video không được phân tích thật, các địa điểm, giá, giờ và tuyến là dữ liệu giả lập để thử nghiệm.' : 'Các khóa API được cấu hình ở backend. Trạng thái “đã cấu hình” chưa xác nhận billing, quota hay vùng phủ.'}</p>{statusError && <p role="alert">Chưa kết nối được backend.</p>}<ul className="providers">{status?.providers.map(p => <li key={p.provider}><strong>{p.provider}</strong><span>{p.status}</span><p>{p.message}</p></li>)}</ul><button className="text-button" onClick={() => void loadStatus()}><RefreshCw size={16} />Kiểm tra lại</button></Modal>}
     {modal === 'help' && <Modal title="Cùng lên kế hoạch" onClose={() => setModal(null)}><ol className="help-list"><li>Dán link YouTube công khai hoặc gửi video MP4, MOV hay WebM qua tệp hoặc link HTTPS trực tiếp. Tệp tối đa 50 MB và 3 giờ.</li><li>Trả lời lần lượt về nơi xuất phát, vùng đến, ngày giờ, phương tiện, phạm vi, ngân sách và số người. Có thể sửa tất cả trong Điều kiện chuyến đi.</li><li>Bấm Tạo lịch ở góc trên bên phải. Xem lịch theo giờ, bản đồ và nguồn dữ liệu.</li><li>Nhắn “đổi sang xe máy”, “đổi sang ô tô”, “tính lại lịch”, hoặc khóa/bỏ điểm ở lịch hiện tại.</li></ol><p>Chat đang dùng hướng dẫn theo từng trường và một số câu lệnh xác định. Mong muốn phức tạp, điểm bắt buộc và điểm tránh nên điền rõ ở phần điều kiện.</p><p>Trong chế độ mẫu, chỉ hỗ trợ TP.HCM → Vũng Tàu. Không có database; tải JSON nếu muốn giữ lịch trước khi đóng trang.</p></Modal>}
-    {modal === 'new' && <Modal title="Bắt đầu cuộc trò chuyện mới?" onClose={() => setModal(null)}><p>Nội dung hiện tại chỉ nằm trong phiên này. Tải lịch trình trước nếu bạn muốn giữ lại.</p><div className="dialog-actions">{lastPlan && <button onClick={downloadPlan}>Tải lịch hiện tại</button>}<button className="primary" onClick={() => { setDraft(emptyDraft()); setMessages(initialMessages()); setVersions([]); setViewVersion(null); setField('origin'); setSuggestions(['TP.HCM', 'Hà Nội', 'Đà Nẵng']); setVideo(null); setSourceLink(''); setPlannedVideo(null); setPlannedLink(''); setInput(''); setError(null); setModal(null); retryAction.current = null }}>Bắt đầu mới</button></div></Modal>}
+    {modal === 'new' && <Modal title="Bắt đầu cuộc trò chuyện mới?" onClose={() => setModal(null)}><p>Nội dung hiện tại chỉ nằm trong phiên này. Tải lịch trình trước nếu bạn muốn giữ lại.</p><div className="dialog-actions">{lastPlan && <button onClick={downloadPlan}>Tải lịch hiện tại</button>}<button className="primary" onClick={() => { setDraft(emptyDraft()); setMessages(initialMessages()); setVersions([]); setViewVersion(null); setSlipOpened(false); setField('origin'); setSuggestions(['TP.HCM', 'Hà Nội', 'Đà Nẵng']); setVideo(null); setSourceLink(''); setPlannedVideo(null); setPlannedLink(''); setInput(''); setError(null); setModal(null); retryAction.current = null }}>Bắt đầu mới</button></div></Modal>}
   </div>
 }

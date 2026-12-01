@@ -1,0 +1,286 @@
+import { Compass, FileVideo, X } from 'lucide-react'
+import type { Draft, Mode, MustVisitTiming, PaceMode, TripEnd } from '../types'
+import { formatEndHour } from '../state'
+
+const DIETARY_LABELS: Record<string, string> = {
+  no_seafood: 'Không hải sản',
+  no_pork: 'Không thịt heo',
+  halal: 'Halal',
+  vegetarian: 'Ăn chay',
+  skip_breakfast: 'Bỏ ăn sáng',
+  skip_lunch: 'Bỏ ăn trưa',
+  skip_dinner: 'Bỏ ăn tối',
+  skip_all_meals: 'Không xếp quán ăn',
+}
+
+const TIMING_SHORT: Record<MustVisitTiming['mode'], string> = {
+  any: 'Linh hoạt',
+  morning: 'Sáng',
+  lunch: 'Trưa',
+  afternoon: 'Chiều',
+  evening: 'Tối',
+  exact: 'Giờ',
+}
+
+function formatMustTiming(t?: MustVisitTiming): string {
+  if (!t) return ''
+  const parts: string[] = []
+  if (t.mode === 'exact' && t.exactTime) parts.push(t.exactTime)
+  else if (t.mode !== 'any') parts.push(TIMING_SHORT[t.mode])
+  if (t.day) parts.push(`N${t.day}`)
+  return parts.length ? ` · ${parts.join(' ')}` : ''
+}
+
+type Props = {
+  draft: Draft
+  onChange: (updater: (prev: Draft) => Draft) => void
+  canSubmit: boolean
+  busy: boolean
+  isReplan: boolean
+  videoLabel?: string | null
+  onSubmit: () => void
+}
+
+export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, videoLabel, onSubmit }: Props) {
+  const hasChips =
+    draft.mustVisit.length > 0 ||
+    (draft.dietaryConstraints?.length ?? 0) > 0 ||
+    draft.avoid.length > 0
+
+  return (
+    <section className="trip-confirm-slip" aria-label="Phiếu thông tin chuyến đi">
+      <div className="trip-slip-head">
+        <strong>Phiếu thông tin chuyến đi</strong>
+        <span className="trip-slip-badge">{isReplan ? 'Đã cập nhật' : 'Sẵn sàng'}</span>
+      </div>
+
+      <div className="trip-slip-grid">
+        <label className="trip-slip-field">
+          <span>Xuất phát</span>
+          <input
+            type="text"
+            maxLength={200}
+            disabled={busy}
+            value={draft.origin ?? ''}
+            placeholder="TP.HCM"
+            onChange={e => onChange(prev => ({ ...prev, origin: e.target.value || null, maxOneWayKm: null }))}
+          />
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Điểm đến</span>
+          <input
+            type="text"
+            maxLength={200}
+            disabled={busy}
+            value={draft.region ?? ''}
+            placeholder="Đà Lạt"
+            onChange={e => onChange(prev => ({ ...prev, region: e.target.value || null, maxOneWayKm: null }))}
+          />
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Khởi hành</span>
+          <input
+            type="datetime-local"
+            disabled={busy}
+            value={draft.startAt?.slice(0, 16) ?? ''}
+            onChange={e => onChange(prev => ({ ...prev, startAt: e.target.value ? `${e.target.value}:00+07:00` : null }))}
+          />
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Chơi tới</span>
+          <select
+            disabled={busy}
+            value={draft.dayEndHour}
+            onChange={e => onChange(prev => ({ ...prev, dayEndHour: Number(e.target.value) }))}
+          >
+            {Array.from({ length: 15 }, (_, i) => i + 12).map(h => (
+              <option key={h} value={h}>{formatEndHour(h)}</option>
+            ))}
+          </select>
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Số ngày</span>
+          <input
+            type="number"
+            min={1}
+            max={7}
+            disabled={busy}
+            value={draft.days ?? ''}
+            onChange={e => {
+              const raw = e.target.value === '' ? null : Math.max(1, Math.min(7, Math.round(Number(e.target.value))))
+              onChange(prev => ({ ...prev, days: Number.isFinite(raw) ? raw : null }))
+            }}
+          />
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Số người</span>
+          <input
+            type="number"
+            min={1}
+            max={20}
+            disabled={busy}
+            value={draft.travelers ?? ''}
+            onChange={e => {
+              const raw = e.target.value === '' ? null : Math.max(1, Math.min(20, Math.round(Number(e.target.value))))
+              onChange(prev => ({ ...prev, travelers: Number.isFinite(raw) ? raw : null }))
+            }}
+          />
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Phương tiện</span>
+          <select
+            disabled={busy}
+            value={draft.travelMode ?? 'DRIVE'}
+            onChange={e => {
+              const mode = e.target.value as Mode
+              onChange(prev => ({
+                ...prev,
+                travelMode: mode,
+                maxOneWayKm: null,
+                transport: mode === 'WALK' ? null : (prev.transport ?? { method: 'self' }),
+              }))
+            }}
+          >
+            <option value="DRIVE">Ô tô</option>
+            <option value="TWO_WHEELER">Xe máy</option>
+            <option value="WALK">Đi bộ</option>
+          </select>
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Ngân sách (VND)</span>
+          <input
+            type="number"
+            min={1}
+            step={100000}
+            disabled={busy}
+            value={draft.budgetVnd ?? ''}
+            onChange={e => {
+              const raw = e.target.value === '' ? null : Math.max(1, Math.round(Number(e.target.value)))
+              onChange(prev => ({ ...prev, budgetVnd: Number.isFinite(raw) ? raw : null }))
+            }}
+          />
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Nhịp độ</span>
+          <select
+            disabled={busy}
+            value={draft.pace ?? 'balanced'}
+            onChange={e => onChange(prev => ({ ...prev, pace: e.target.value as PaceMode }))}
+          >
+            <option value="relaxed">Nhẹ nhàng</option>
+            <option value="balanced">Cân bằng</option>
+            <option value="packed">Chơi nhiều</option>
+          </select>
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Kết thúc ngày</span>
+          <select
+            disabled={busy}
+            value={draft.tripEnd}
+            onChange={e => onChange(prev => ({ ...prev, tripEnd: e.target.value as TripEnd }))}
+          >
+            <option value="destination">Ở lại điểm đến</option>
+            <option value="origin">Về điểm xuất phát</option>
+          </select>
+        </label>
+      </div>
+
+      <label className="trip-slip-field trip-slip-wishes">
+        <span>Mong muốn</span>
+        <input
+          type="text"
+          maxLength={2000}
+          disabled={busy}
+          value={draft.wishes}
+          placeholder="Thêm mong muốn (vd: biển, cà phê...)"
+          onChange={e => onChange(prev => ({ ...prev, wishes: e.target.value }))}
+        />
+      </label>
+
+      {hasChips && (
+        <div className="trip-slip-chips">
+          {draft.mustVisit.map(item => (
+            <span key={`must-${item}`} className="trip-slip-chip must">
+              Bắt buộc: {item}{formatMustTiming(draft.mustVisitTimings?.[item])}
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Bỏ điểm bắt buộc ${item}`}
+                onClick={() => onChange(prev => {
+                  const nextTimings = { ...(prev.mustVisitTimings ?? {}) }
+                  delete nextTimings[item]
+                  return {
+                    ...prev,
+                    mustVisit: prev.mustVisit.filter(x => x !== item),
+                    mustVisitTimings: nextTimings,
+                  }
+                })}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+          {(draft.dietaryConstraints ?? []).map(tag => (
+            <span key={`diet-${tag}`} className="trip-slip-chip diet">
+              {DIETARY_LABELS[tag] ?? tag}
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Bỏ nhãn ${DIETARY_LABELS[tag] ?? tag}`}
+                onClick={() => onChange(prev => ({
+                  ...prev,
+                  dietaryConstraints: (prev.dietaryConstraints ?? []).filter(x => x !== tag),
+                }))}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+          {draft.avoid.map(item => (
+            <span key={`avoid-${item}`} className="trip-slip-chip avoid">
+              Tránh: {item}
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Bỏ tránh ${item}`}
+                onClick={() => onChange(prev => ({
+                  ...prev,
+                  avoid: prev.avoid.filter(x => x !== item),
+                }))}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {videoLabel && (
+        <div className="trip-slip-video">
+          <FileVideo size={13} />
+          <span>Video cảm hứng: {videoLabel}</span>
+        </div>
+      )}
+
+      <div className="trip-slip-footer">
+        <p>
+          Bấm thẳng vào từng mục để sửa nếu cần. Nếu thông tin đã đúng hết, hãy bấm{' '}
+          <strong>{isReplan ? 'Tính lại lịch' : 'Tạo lịch'}</strong> bên dưới.
+        </p>
+        <button type="button" className="trip-slip-submit" disabled={!canSubmit || busy} onClick={onSubmit}>
+          <Compass size={14} />
+          {isReplan ? 'Tính lại lịch' : 'Tạo lịch'}
+        </button>
+      </div>
+    </section>
+  )
+}
