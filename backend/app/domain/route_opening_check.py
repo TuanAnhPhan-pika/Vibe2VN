@@ -50,6 +50,7 @@ class VerifiedVisit:
 async def verify_visit(
     routes, place: Place, prefs: Preferences, from_id: str, origin_id: str,
     departure: datetime, day_end: datetime, *, end_id: str | None = None,
+    earliest_floor: datetime | None = None, preserve_departure: bool = False,
 ) -> tuple[VerifiedVisit | None, str | None]:
     """Check the actual route quotes and opening window for the full visit."""
     leg = await routes.quote(from_id, place.canonicalId, prefs.travelMode, departure)
@@ -58,11 +59,13 @@ async def verify_visit(
     if from_id == origin_id and leg.distanceMeters > prefs.maxOneWayKm * 1000:
         return None, None
     earliest = departure + timedelta(seconds=leg.durationSeconds, minutes=BUFFER_MINUTES)
+    if earliest_floor is not None and earliest < earliest_floor:
+        earliest = earliest_floor
     arrive = covering_slot(place, earliest, day_end)
     if arrive is None:
         return None, f"Không ghé {place.name} ở khung này: không đủ giờ mở cửa cho toàn bộ lượt thăm."
     depart = arrive + timedelta(minutes=place.visitDurationMinutes)
-    if arrive > earliest + timedelta(minutes=15):
+    if not preserve_departure and arrive > earliest + timedelta(minutes=15):
         realistic_departure = max(
             departure,
             arrive - timedelta(seconds=leg.durationSeconds, minutes=BUFFER_MINUTES),

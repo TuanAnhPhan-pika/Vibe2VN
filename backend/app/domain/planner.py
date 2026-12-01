@@ -97,6 +97,15 @@ def _is_sunset_bar(place: Place) -> bool:
     return venue_kind(place) == "nightlife" and bool(re.search(r"\b(sunset|hoang hon)\b", plain(place.name)))
 
 
+def _is_daytime_view_cafe(place: Place) -> bool:
+    if venue_kind(place) != "cafe":
+        return False
+    if place.preferredTimeSlot in {"early_morning", "morning", "afternoon"}:
+        return True
+    text = plain(f"{place.name} {' '.join(place.reasons)}")
+    return bool(re.search(r"\b(san may|binh minh|view doi|doi che|tu mo to|tui mo to|hoang hon|sunset)\b", text))
+
+
 def _is_night_only_place(place: Place) -> bool:
     if place.dataStatus == "fixture":
         return False
@@ -209,6 +218,8 @@ def _time_context_adjustment(place: Place, arrival, stops: list[PlanStop], wishe
             score += 4.0
     elif effective_hour >= 20.5 and not (contexts & {"evening", "night"}):
         score -= 8.0
+    if _is_daytime_view_cafe(place) and effective_hour >= 19.0:
+        score -= 35.0
     return score
 
 
@@ -482,7 +493,12 @@ async def schedule(
                         if day_end >= dinner_floor and earliest_base < dinner_floor:
                             earliest_base = dinner_floor
                 if not required and place.dataStatus != "fixture" and venue_kind(place) == "nightlife":
-                    bar_floor_hour = 16 if _is_sunset_bar(place) else 18
+                    if _is_sunset_bar(place):
+                        bar_floor_hour = 16
+                    elif not skip_all_meals and not skip_dinner and not _has_meal_in_window(stops, 17.0, 21.5) and has_remaining_dinner:
+                        bar_floor_hour = 20
+                    else:
+                        bar_floor_hour = 18
                     bar_floor = day_base + timedelta(hours=bar_floor_hour)
                     if day_end >= bar_floor and earliest_base < bar_floor:
                         earliest_base = bar_floor
@@ -518,9 +534,16 @@ async def schedule(
                 if not required and not food_tour_mode and _is_unverified_breakfast_only(place) and eff_arr_hour >= 11:
                     continue
                 if not required and place.dataStatus != "fixture" and venue_kind(place) == "nightlife":
-                    bar_min_hour = 16 if _is_sunset_bar(place) else 18
+                    if _is_sunset_bar(place):
+                        bar_min_hour = 16
+                    elif not skip_all_meals and not skip_dinner and not _has_meal_in_window(stops, 17.0, 21.5) and has_remaining_dinner:
+                        bar_min_hour = 20
+                    else:
+                        bar_min_hour = 18
                     if eff_arr_hour < bar_min_hour:
                         continue
+                if not required and place.dataStatus != "fixture" and _is_daytime_view_cafe(place) and eff_arr_hour >= 19:
+                    continue
                 if not required and place.preferredTimeSlot == "early_morning" and eff_arr_hour > 10:
                     continue
                 if not required and place.dataStatus != "fixture" and len(sessions) < 3:
@@ -664,12 +687,6 @@ async def schedule(
             for _, place, detour_minutes, activity, _, _ in sorted_options:
                 try:
                     start_clock = paced_current if visit_window(place, paced_current + timedelta(seconds=(matrix.get((location, place.canonicalId)).durationSeconds), minutes=BUFFER_MINUTES), day_end) is not None else current
-                    if morning_floor is not None:
-                        morning_start = morning_floor - timedelta(
-                            seconds=matrix.get((location, place.canonicalId)).durationSeconds, minutes=BUFFER_MINUTES
-                        )
-                        if morning_start > start_clock and day_end >= morning_floor:
-                            start_clock = morning_start
                     if "morning" not in sessions and venue_kind(place) not in {"restaurant", "seafood"}:
                         noon_anchor = day_base + timedelta(hours=12)
                         noon_start = noon_anchor - timedelta(
@@ -693,7 +710,12 @@ async def schedule(
                             if dinner_start > start_clock and day_end >= dinner_anchor:
                                 start_clock = dinner_start
                     if place.canonicalId not in locked and place.dataStatus != "fixture" and venue_kind(place) == "nightlife":
-                        bar_floor_hour = 16 if _is_sunset_bar(place) else 18
+                        if _is_sunset_bar(place):
+                            bar_floor_hour = 16
+                        elif not skip_all_meals and not skip_dinner and not _has_meal_in_window(stops, 17.0, 21.5) and has_remaining_dinner:
+                            bar_floor_hour = 20
+                        else:
+                            bar_floor_hour = 18
                         bar_anchor = day_base + timedelta(hours=bar_floor_hour)
                         bar_start = bar_anchor - timedelta(
                             seconds=matrix.get((location, place.canonicalId)).durationSeconds, minutes=BUFFER_MINUTES
@@ -722,7 +744,12 @@ async def schedule(
                         )
                         if timed_start > start_clock:
                             start_clock = timed_start
-                    visit, reason = await verify_visit(routes, place, prefs, location, start_id, start_clock, day_end, end_id=end_id)
+                    visit, reason = await verify_visit(
+                        routes, place, prefs, location, start_id, start_clock, day_end,
+                        end_id=end_id,
+                        earliest_floor=morning_floor,
+                        preserve_departure=(morning_floor is not None),
+                    )
                     if reason:
                         explanations.append(reason)
                     if visit is None:

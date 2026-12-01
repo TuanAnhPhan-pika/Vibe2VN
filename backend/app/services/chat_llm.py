@@ -293,9 +293,15 @@ async def _request_groq_chat(prompt: str, settings: Settings) -> dict | None:
     return None
 
 
-async def _call_chat_llm(request: ChatRequest, settings: Settings) -> dict | None:
-    prompt = _build_prompt(request)
-    order = ("groq", "gemini") if settings.chat_provider == "groq" else ("gemini", "groq")
+async def _call_chat_llm(
+    request: ChatRequest,
+    settings: Settings,
+    *,
+    extra_hint: str = "",
+    provider_order: tuple[str, ...] | None = None,
+) -> dict | None:
+    prompt = _build_prompt(request) + (extra_hint or "")
+    order = provider_order or (("groq", "gemini") if settings.chat_provider == "groq" else ("gemini", "groq"))
     for provider in order:
         if provider == "gemini":
             res = await _request_gemini_chat(prompt, settings)
@@ -304,6 +310,41 @@ async def _call_chat_llm(request: ChatRequest, settings: Settings) -> dict | Non
         if isinstance(res, dict) and "inScope" in res:
             return res
     return None
+
+
+_TRACKED_EXTRACTION_FIELDS = (
+    "origin", "region", "startAt", "days", "travelMode", "budgetVnd", "travelers", "dayEndHour", "wishes",
+)
+
+
+def _filled_tracked_fields(draft: ChatDraft, base_draft: ChatDraft) -> set[str]:
+    filled: set[str] = set()
+    for key in _TRACKED_EXTRACTION_FIELDS:
+        val = getattr(draft, key)
+        base_val = getattr(base_draft, key)
+        if val != base_val and val not in (None, "", []):
+            filled.add(key)
+    return filled
+
+
+def _detect_llm_extraction_gaps(request: ChatRequest, llm_draft: ChatDraft) -> list[str]:
+    try:
+        regex_res = chat(request.model_copy(deep=True))
+        regex_draft = ChatDraft.model_validate(regex_res["draft"])
+    except Exception:
+        return []
+    regex_new = _filled_tracked_fields(regex_draft, request.draft)
+    llm_new = _filled_tracked_fields(llm_draft, request.draft)
+    missing = sorted(regex_new - llm_new)
+    if not missing:
+        return []
+    if len(regex_new) >= 3 and len(llm_new) <= 1:
+        return missing
+    if len(missing) >= 2:
+        return missing
+    if "wishes" in missing and not llm_draft.wishes and not llm_draft.mustVisit and not llm_draft.avoid:
+        return missing
+    return []
 
 
 _MUST_VISIT_INTENT_RE = re.compile(
@@ -573,6 +614,31 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         draft = _merge_patch(request.draft, llm_result.get("draftPatch") or {}, message=request.message, limit_notes=limit_notes)
     except Exception:
         return chat(request)
+    if not request.hasPlan:
+        missing_fields = _detect_llm_extraction_gaps(request, draft)
+        if missing_fields:
+            retry_hint = (
+                f"\n\nLƯU Ý KIỂM TRA LẠI: Bản trích xuất trước đang để trống các trường {missing_fields} "
+                "dù tin nhắn người dùng có thể đã nêu. Hãy đọc lại đúng ngữ cảnh câu gốc và điền đầy đủ "
+                "vào draftPatch (chỉ bỏ qua nếu người dùng thực sự phủ định/từ chối)."
+            )
+            alt_order = ("gemini", "groq") if settings.chat_provider == "groq" else ("groq", "gemini")
+            retry_result = await _call_chat_llm(
+                request, settings, extra_hint=retry_hint, provider_order=alt_order,
+            )
+            if isinstance(retry_result, dict) and bool(retry_result.get("inScope")):
+                try:
+                    retry_limits: list[str] = []
+                    retry_draft = _merge_patch(
+                        request.draft, retry_result.get("draftPatch") or {},
+                        message=request.message, limit_notes=retry_limits,
+                    )
+                    if len(_filled_tracked_fields(retry_draft, request.draft)) > len(_filled_tracked_fields(draft, request.draft)):
+                        draft = retry_draft
+                        llm_result = retry_result
+                        limit_notes = retry_limits
+                except Exception:
+                    pass
     limit_prefix = (" ".join(dict.fromkeys(limit_notes)) + "\n\n") if limit_notes else ""
 
     if request.hasPlan:

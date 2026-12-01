@@ -174,10 +174,12 @@ _AUTOCOMPLETE_CACHE: dict[tuple[str, str, str], dict] = {}
 _DETAIL_CACHE: dict[tuple[str, str], dict] = {}
 _LOCATION_CACHE: dict[tuple[str, str], Location] = {}
 _GOONG_KEY_LAST_AT: dict[str, float] = {}
+_GOONG_RR_INDEX: int = 0
 
 
 async def goong_request(http, path: str, params: dict) -> dict:
     import time
+    global _GOONG_RR_INDEX
     keys = getattr(http.settings, "goong_api_keys", None) or (
         [k] if (k := getattr(http.settings, "goong_api_key", "")) else []
     )
@@ -192,6 +194,10 @@ async def goong_request(http, path: str, params: dict) -> dict:
         except AttributeError:
             pass
     ordered = ordered_keys("goong", keys) if is_live else keys
+    if is_live and len(ordered) > 1:
+        shift = _GOONG_RR_INDEX % len(ordered)
+        _GOONG_RR_INDEX += 1
+        ordered = ordered[shift:] + ordered[:shift]
     last_error: PlannerError | None = None
     retries = 0
     async with sem:
@@ -199,7 +205,7 @@ async def goong_request(http, path: str, params: dict) -> dict:
         while idx < len(ordered):
             key = ordered[idx]
             if is_live:
-                wait = 0.24 - (time.monotonic() - _GOONG_KEY_LAST_AT.get(key, 0.0))
+                wait = 0.35 - (time.monotonic() - _GOONG_KEY_LAST_AT.get(key, 0.0))
                 if wait > 0:
                     await asyncio.sleep(wait)
                 _GOONG_KEY_LAST_AT[key] = time.monotonic()
@@ -214,7 +220,7 @@ async def goong_request(http, path: str, params: dict) -> dict:
                 last_error = exc
                 status = exc.details[0].get("upstreamStatus") if exc.details else None
                 if is_live and status in (401, 403, 429):
-                    cooldown = 900.0 if status in (401, 403) else 180.0
+                    cooldown = 900.0 if status in (401, 403) else 15.0
                     mark_cooldown("goong", key, cooldown)
                 if status in (401, 403, 429, 500, 502, 503) and idx + 1 < len(ordered):
                     idx += 1

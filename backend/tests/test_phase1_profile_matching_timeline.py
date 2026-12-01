@@ -1190,6 +1190,7 @@ async def test_overnight_intercity_departure_schedules_next_morning_and_day2_at_
     )
     assert len(days) == 2
     assert days[0].date == "2026-12-04"
+    assert days[0].stops[0].leg.departureTime == depart
     assert days[0].stops[0].arriveAt >= tour_day1
     assert days[0].stops[-1].departAt <= tour_day1.replace(hour=22, minute=0)
     assert days[1].date == "2026-12-05"
@@ -1270,3 +1271,113 @@ async def test_afternoon_intercity_departure_starts_day2_at_8am():
     assert days[0].date == "2026-12-03"
     assert days[1].date == "2026-12-04"
     assert days[1].stops[0].arriveAt.hour < 11
+
+
+@pytest.mark.asyncio
+async def test_chat_llm_retries_once_when_regex_detects_missing_fields(monkeypatch):
+    from app.services import chat_llm
+
+    calls: list[dict] = []
+
+    async def fake_call_chat_llm(req, settings, *, extra_hint="", provider_order=None):
+        calls.append({"extra_hint": extra_hint, "provider_order": provider_order, "msg": req.message})
+        if len(calls) == 1:
+            # Simulates Test 1 failure: LLM only extracts origin despite full sentence
+            return {
+                "inScope": True,
+                "draftPatch": {"origin": "TP.HCM"},
+                "reply": "Mình đã ghi nhận.",
+                "suggestions": [],
+            }
+        return {
+            "inScope": True,
+            "draftPatch": {
+                "origin": "TP.HCM",
+                "region": "Đà Lạt",
+                "days": 2,
+                "startAt": "2026-12-03T23:00:00+07:00",
+                "dayEndHour": 22,
+                "travelMode": "DRIVE",
+                "budgetVnd": 5_000_000,
+                "travelers": 2,
+                "wishes": "săn mây, cà phê view đẹp và chợ đêm",
+            },
+            "reply": "Đã ghi nhận đủ thông tin chuyến đi Đà Lạt.",
+            "suggestions": [],
+        }
+
+    monkeypatch.setattr(chat_llm, "_call_chat_llm", fake_call_chat_llm)
+    settings = Settings(demo_provider=False, chat_provider="gemini", gemini_api_key="g1", groq_api_key="q1")
+    req = ChatRequest(
+        message="Đi Đà Lạt 2 ngày từ TP.HCM bằng ô tô, khởi hành lúc 23h ngày 03/12/2026, chơi tới 22h, ngân sách 5 triệu cho 2 người, thích săn mây, cà phê view đẹp và chợ đêm",
+        draft=ChatDraft(),
+    )
+    res = await chat_llm.chat_with_llm(req, settings)
+    assert len(calls) == 2
+    assert "LƯU Ý KIỂM TRA LẠI" in calls[1]["extra_hint"]
+    assert res["readyToPlan"] is True
+    assert res["draft"]["region"] == "Đà Lạt"
+    assert res["draft"]["wishes"] == "săn mây, cà phê view đẹp và chợ đêm"
+
+    # Case 2: LLM extracts 6 fields but drops wishes (Test 2)
+    calls.clear()
+
+    async def fake_call_missing_wishes(req, settings, *, extra_hint="", provider_order=None):
+        calls.append({"extra_hint": extra_hint})
+        if len(calls) == 1:
+            return {
+                "inScope": True,
+                "draftPatch": {
+                    "origin": "Phú Quốc", "region": "Phú Quốc", "days": 2,
+                    "startAt": "2026-12-03T23:00:00+07:00", "dayEndHour": 22,
+                    "travelMode": "TWO_WHEELER", "budgetVnd": 4_000_000, "travelers": 2,
+                },
+                "reply": "Đã ghi nhận.",
+                "suggestions": [],
+            }
+        return {
+            "inScope": True,
+            "draftPatch": {
+                "origin": "Phú Quốc", "region": "Phú Quốc", "days": 2,
+                "startAt": "2026-12-03T23:00:00+07:00", "dayEndHour": 22,
+                "travelMode": "TWO_WHEELER", "budgetVnd": 4_000_000, "travelers": 2,
+                "wishes": "biển và hải sản",
+            },
+            "reply": "Đã ghi nhận đủ.",
+            "suggestions": [],
+        }
+
+    monkeypatch.setattr(chat_llm, "_call_chat_llm", fake_call_missing_wishes)
+    req2 = ChatRequest(
+        message="Đi Phú Quốc 2 ngày từ Phú Quốc bằng xe máy, khởi hành lúc 23h ngày 03/12/2026, chơi tới 22h, ngân sách 4 triệu cho 2 người, thích biển và hải sản",
+        draft=ChatDraft(),
+    )
+    res2 = await chat_llm.chat_with_llm(req2, settings)
+    assert len(calls) == 2
+    assert "wishes" in calls[1]["extra_hint"]
+    assert res2["draft"]["wishes"] == "biển và hải sản"
+
+
+@pytest.mark.asyncio
+async def test_night_bar_scheduled_after_dinner_and_view_cafe_not_after_19h():
+    day_start = datetime(2026, 12, 4, 17, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:dl", region="Đà Lạt", startAt=day_start, days=1, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=3_000_000, travelers=2, pace="balanced",
+        wishes="ăn tối, bar acoustic, cà phê view đồi",
+    )
+    places = [
+        _make_place("bar1", "V Sky Acoustic Bar", category="bar", tags=["music"], duration=60, score=92, day_start=day_start, open_hour=17, close_hour=23),
+        _make_place("din1", "Tiệm nướng Thương Thương", category="restaurant", tags=["food"], duration=60, score=85, day_start=day_start, open_hour=17, close_hour=22),
+        _make_place("cf_view", "Tiệm Cà Phê Túi Mơ To", category="cafe", tags=["cafe"], duration=60, score=90, day_start=day_start, open_hour=7, close_hour=22),
+    ]
+    matrix = _full_matrix(places, "origin:dl", "DRIVE", day_start, first_leg_seconds=600)
+    days, _, _, _ = await schedule(places, prefs, set(), "origin:dl", _StaticRoutes(), matrix)
+    stops = days[0].stops
+    bar_stop = next((s for s in stops if s.place.canonicalId == "bar1"), None)
+    din_stop = next((s for s in stops if s.place.canonicalId == "din1"), None)
+    cafe_stop = next((s for s in stops if s.place.canonicalId == "cf_view"), None)
+    assert din_stop is not None and bar_stop is not None
+    assert din_stop.arriveAt < bar_stop.arriveAt
+    if cafe_stop is not None:
+        assert cafe_stop.arriveAt.hour < 19
