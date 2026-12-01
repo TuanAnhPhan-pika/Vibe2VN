@@ -73,16 +73,21 @@ async def analyze_wishes_to_dna(wishes: str, region: str, day_end_hour: int, htt
             "Đánh đầy đủ tag '<category>.<subcategory>.<specific>' và facets ('mood:', 'view:', 'setting:', 'aesthetic:', 'time_context:')."
         )
         raw: str | None = None
-        if getattr(http.settings, "groq_api_key", ""):
-            try:
-                raw = await request_groq_json([{"text": prompt}], http, schema, VISION_INSTRUCTIONS, timeout=15, max_tokens=2000)
-            except Exception:
-                raw = None
-        if raw is None and getattr(http.settings, "gemini_api_key", ""):
-            try:
-                raw = await request_gemini_json([{"text": prompt}], http, schema, VISION_INSTRUCTIONS, timeout=15)
-            except Exception:
-                raw = None
+        prefer_groq = getattr(http.settings, "chat_provider", "gemini") == "groq"
+        order = ("groq", "gemini") if prefer_groq else ("gemini", "groq")
+        for provider in order:
+            if raw is not None:
+                break
+            if provider == "gemini" and getattr(http.settings, "gemini_api_key", ""):
+                try:
+                    raw = await request_gemini_json([{"text": prompt}], http, schema, VISION_INSTRUCTIONS, timeout=15)
+                except Exception:
+                    raw = None
+            elif provider == "groq" and getattr(http.settings, "groq_api_key", ""):
+                try:
+                    raw = await request_groq_json([{"text": prompt}], http, schema, VISION_INSTRUCTIONS, timeout=15, max_tokens=2000)
+                except Exception:
+                    raw = None
         if raw:
             try:
                 return parse_dna(raw, 600.0, clamp_tolerance=60.0)

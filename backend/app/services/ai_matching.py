@@ -200,16 +200,21 @@ async def semantic_match_places(
             "reason(<=12 từ tiếng Việt)}]}."
         )
         raw: str | None = None
-        if getattr(settings, "groq_api_key", ""):
-            try:
-                raw = await request_groq_json([{"text": prompt}], http, _MATCH_SCHEMA, instructions, timeout=20, max_tokens=4096)
-            except Exception:
-                raw = None
-        if raw is None and getattr(settings, "gemini_api_key", ""):
-            try:
-                raw = await request_gemini_json([{"text": prompt}], http, _MATCH_SCHEMA, instructions, timeout=20)
-            except Exception:
-                raw = None
+        prefer_groq = getattr(settings, "chat_provider", "gemini") == "groq"
+        order = ("groq", "gemini") if prefer_groq else ("gemini", "groq")
+        for provider in order:
+            if raw is not None:
+                break
+            if provider == "gemini" and getattr(settings, "gemini_api_key", ""):
+                try:
+                    raw = await request_gemini_json([{"text": prompt}], http, _MATCH_SCHEMA, instructions, timeout=20)
+                except Exception:
+                    raw = None
+            elif provider == "groq" and getattr(settings, "groq_api_key", ""):
+                try:
+                    raw = await request_groq_json([{"text": prompt}], http, _MATCH_SCHEMA, instructions, timeout=20, max_tokens=4096)
+                except Exception:
+                    raw = None
         if not raw:
             return {}
         try:

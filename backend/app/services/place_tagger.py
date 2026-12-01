@@ -144,21 +144,25 @@ async def tag_places_with_ai(places: list[Place], region: str, http, *, max_plac
         ]
         prompt = f"Điểm đến: {region}\nDanh sách địa điểm:\n" + "\n".join(lines)
         raw: str | None = None
-        # Prefer Groq for fast text-JSON place tagging so Block D does not contend with Block A's Gemini video quota.
-        if groq_key and not is_cooled_down("groq", groq_key):
-            try:
-                raw = await request_groq_json(
-                    [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18, max_tokens=3000,
-                )
-            except Exception:
-                raw = None
-        if raw is None and getattr(http.settings, "gemini_api_key", ""):
-            try:
-                raw = await request_gemini_json(
-                    [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18,
-                )
-            except Exception:
-                raw = None
+        prefer_groq = getattr(http.settings, "chat_provider", "gemini") == "groq"
+        order = ("groq", "gemini") if prefer_groq else ("gemini", "groq")
+        for provider in order:
+            if raw is not None:
+                break
+            if provider == "gemini" and getattr(http.settings, "gemini_api_key", ""):
+                try:
+                    raw = await request_gemini_json(
+                        [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18,
+                    )
+                except Exception:
+                    raw = None
+            elif provider == "groq" and groq_key and not is_cooled_down("groq", groq_key):
+                try:
+                    raw = await request_groq_json(
+                        [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18, max_tokens=3000,
+                    )
+                except Exception:
+                    raw = None
         if not raw:
             return
         try:

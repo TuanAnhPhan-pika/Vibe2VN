@@ -764,3 +764,44 @@ async def test_lunch_only_place_never_scheduled_in_evening():
     evening_ids = [s.place.canonicalId for s in days[0].stops if s.arriveAt.hour >= 17]
     assert "l_only" not in evening_ids, [(s.place.name, s.arriveAt.strftime("%H:%M")) for s in days[0].stops]
     assert "din_ok" in evening_ids
+
+
+@pytest.mark.asyncio
+async def test_ai_matching_prefers_gemini_when_chat_provider_is_gemini(monkeypatch):
+    import json
+    from app.schemas import ExperienceDNA
+    from app.services import ai_matching
+
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    spot = _make_place("sp1", "Tháp Bà Ponagar", category="tourist_attraction", tags=["explore"], day_start=day_start)
+    calls: list[str] = []
+
+    async def fake_gemini(*args, **kwargs):
+        calls.append("gemini")
+        return json.dumps({
+            "items": [{
+                "id": "sp1", "vibeScore": 88, "dietaryOk": True, "accessibilityOk": True,
+                "preferredTimeSlot": "morning", "activityWeight": 1, "visitDurationMinutes": 60,
+                "venueKind": "attraction", "mealRole": "none", "touristRelevant": True, "reason": "Di tích nổi tiếng",
+            }]
+        })
+
+    async def fake_groq(*args, **kwargs):
+        calls.append("groq")
+        raise AssertionError("Groq should not be called when Gemini succeeds and chat_provider=='gemini'")
+
+    monkeypatch.setattr(ai_matching, "request_gemini_json", fake_gemini)
+    monkeypatch.setattr(ai_matching, "request_groq_json", fake_groq)
+
+    class _DummyHTTP(ai_matching.ProviderHTTP):
+        def __init__(self):
+            self.settings = type("S", (), {"demo_provider": False, "chat_provider": "gemini", "groq_api_key": "g1", "gemini_api_key": "m1"})()
+
+    prefs = Preferences(
+        origin="origin:nt", region="Nha Trang", startAt=day_start, days=1, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=3_000_000, travelers=2, pace="balanced",
+    )
+    dna = ExperienceDNA(scenes=[], mood=[], activityTags=["explore"], aestheticTags=[], unknowns=[], confidence=0.9, activities=[])
+    out = await ai_matching.semantic_match_places([spot], dna, prefs, _DummyHTTP(), set())
+    assert calls == ["gemini"]
+    assert out[0].aiMatchReason == "Di tích nổi tiếng"

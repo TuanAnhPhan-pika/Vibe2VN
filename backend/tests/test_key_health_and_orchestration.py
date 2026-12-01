@@ -80,7 +80,7 @@ async def test_partial_youtube_segment_fills_from_groq_and_skips_incomplete_cach
         gemini_vision._YOUTUBE_DNA_CACHE.clear()
 
 
-async def test_place_tagger_prefers_groq_over_gemini(monkeypatch):
+async def test_place_tagger_prefers_groq_when_chat_provider_is_groq(monkeypatch):
     key_health.reset_health()
     place_tagger._PLACE_TAG_CACHE.clear()
     place = Place(
@@ -92,11 +92,33 @@ async def test_place_tagger_prefers_groq_over_gemini(monkeypatch):
     monkeypatch.setattr(place_tagger, "request_groq_json", mock_groq)
     monkeypatch.setattr(place_tagger, "request_gemini_json", mock_gemini)
 
-    http = ProviderHTTP(Settings(demo_provider=False, gemini_api_key="g1", groq_api_key="gr1"))
+    http = ProviderHTTP(Settings(demo_provider=False, chat_provider="groq", gemini_api_key="g1", groq_api_key="gr1"))
     try:
         await place_tagger.tag_places_with_ai([place], "Đà Lạt", http)
         assert mock_groq.await_count == 1
         assert mock_gemini.await_count == 0
+        assert "entertainment.amusement.theme_park" in place.experienceFeatures
+    finally:
+        await http.close()
+
+
+async def test_place_tagger_prefers_gemini_when_chat_provider_is_gemini(monkeypatch):
+    key_health.reset_health()
+    place_tagger._PLACE_TAG_CACHE.clear()
+    place = Place(
+        canonicalId="goong:wonderland", name="Wonderland Đà Lạt", category="point_of_interest",
+        location=Location(lat=11.9, lng=108.4), tags=["explore"], sources=[], dataStatus="live",
+    )
+    mock_groq = AsyncMock()
+    mock_gemini = AsyncMock(return_value='{"items":[{"id":"goong:wonderland","features":["entertainment.amusement.theme_park","mood:wonder"]}]}')
+    monkeypatch.setattr(place_tagger, "request_groq_json", mock_groq)
+    monkeypatch.setattr(place_tagger, "request_gemini_json", mock_gemini)
+
+    http = ProviderHTTP(Settings(demo_provider=False, chat_provider="gemini", gemini_api_key="g1", groq_api_key="gr1"))
+    try:
+        await place_tagger.tag_places_with_ai([place], "Đà Lạt", http)
+        assert mock_gemini.await_count == 1
+        assert mock_groq.await_count == 0
         assert "entertainment.amusement.theme_park" in place.experienceFeatures
     finally:
         await http.close()
