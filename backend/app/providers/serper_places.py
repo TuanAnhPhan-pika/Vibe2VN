@@ -5,7 +5,7 @@ from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy
 from app.providers.serpapi_places import SerpApiPlaces
 from app.schemas import Preferences
-from app.services.intent_parser import plain
+from app.services.intent_parser import plain, strip_negated_clauses
 
 MAPS_API = "https://google.serper.dev/maps"
 REVIEWS_API = "https://google.serper.dev/reviews"
@@ -130,14 +130,19 @@ class SerperPlaces(SerpApiPlaces):
 
         self.overflow_warning: str | None = None
         wishes_norm = plain(prefs.wishes or "")
+        wishes_positive = strip_negated_clauses(wishes_norm)
+        dietary_set = {plain(d) for d in (prefs.dietaryConstraints or [])}
+        avoid_set = {plain(a) for a in (prefs.avoid or [])}
+        no_seafood = "no_seafood" in dietary_set or any("hai san" in x for x in (*dietary_set, *avoid_set))
+        skip_all_meals = "skip_all_meals" in dietary_set
         sessions = set(prefs.activeSessions or ["morning", "afternoon", "evening"])
         wants_evening = prefs.dayEndHour >= 20 and "evening" in sessions
-        cafe_hopping_mode = any(k in wishes_norm for k in ("cafe hopping", "ca phe hopping", "quan cafe lien tiep"))
-        extra_queries = 0 if prefs.days <= 2 else (1 if prefs.days == 3 else 2)
+        cafe_hopping_mode = any(k in wishes_positive for k in ("cafe hopping", "ca phe hopping", "quan cafe lien tiep"))
+        extra_queries = 0 if prefs.days <= 2 else (1 if prefs.days == 3 else (2 if prefs.days <= 5 else 3))
         base_limit = (5 if wants_evening else 4) + extra_queries
         max_ceiling = 7 + extra_queries
         tag_set = set(tags)
-        wants_cafe = "cafe" in tag_set or any(k in wishes_norm for k in ("ca phe", "cafe", "coffee", "hoang hon"))
+        wants_cafe = "cafe" in tag_set or any(k in wishes_positive for k in ("ca phe", "cafe", "coffee", "hoang hon"))
 
         queries: list[str] = []
 
@@ -166,18 +171,18 @@ class SerperPlaces(SerpApiPlaces):
         matched_wishes: list[str] = []
         seen_wish_norm: set[str] = set()
         for pattern, term in WISH_ACTIVITY_PATTERNS:
-            if re.search(pattern, wishes_norm):
+            if re.search(pattern, wishes_positive):
                 norm_t = plain(term)
                 if norm_t not in seen_wish_norm:
                     matched_wishes.append(term)
                     seen_wish_norm.add(norm_t)
 
-        # Calculate reserved core slots (Food is ALWAYS mandatory = 1 slot)
+        # Calculate reserved core slots (Food is mandatory unless skip_all_meals)
         wishes_cover_explore = any(matches_tokens(w, _EXPLORE_TOKENS) for w in matched_wishes)
         wishes_cover_night = any(matches_tokens(w, _NIGHT_TOKENS) for w in matched_wishes)
         wishes_cover_cafe = any(matches_tokens(w, _CAFE_TOKENS) for w in matched_wishes)
         reserved_core = (
-            1  # food (mandatory)
+            (0 if skip_all_meals else 1)  # food (mandatory unless skipped)
             + (0 if wishes_cover_explore else 1)
             + (1 if (wants_evening and not wishes_cover_night) else 0)
             + (1 if (wants_cafe and not wishes_cover_cafe) else 0)
@@ -210,21 +215,21 @@ class SerperPlaces(SerpApiPlaces):
                 continue
             add(query)
 
-        # Priority 3: Balanced core buckets (Food ALWAYS guaranteed, plus Explore, Cafe, Night)
-        if len(queries) < effective_limit and not has_bucket(_FOOD_TOKENS):
-            if "seafood" in tag_set or "hai san" in wishes_norm:
+        # Priority 3: Balanced core buckets (Food guaranteed unless skip_all_meals, plus Explore, Cafe, Night)
+        if not skip_all_meals and len(queries) < effective_limit and not has_bucket(_FOOD_TOKENS):
+            if not no_seafood and ("seafood" in tag_set or "hai san" in wishes_positive):
                 add("nhà hàng hải sản ngon")
             else:
                 add("quán ăn đặc sản ngon")
 
         if len(queries) < effective_limit and not has_bucket(_EXPLORE_TOKENS):
-            if ({"sea", "beach"} & tag_set) or "bien" in wishes_norm:
+            if ({"sea", "beach"} & tag_set) or "bien" in wishes_positive:
                 add("bãi biển đẹp")
             else:
                 add("điểm du lịch tham quan nổi tiếng")
 
         if len(queries) < effective_limit and wants_cafe and not has_bucket(_CAFE_TOKENS):
-            add("quán cà phê ngắm hoàng hôn" if "hoang hon" in wishes_norm else "quán cà phê view đẹp")
+            add("quán cà phê ngắm hoàng hôn" if "hoang hon" in wishes_positive else "quán cà phê view đẹp")
 
         if wants_evening and len(queries) < effective_limit and not has_bucket(_NIGHT_TOKENS):
             add("chợ đêm phố đi bộ ăn tối")
@@ -240,16 +245,18 @@ class SerperPlaces(SerpApiPlaces):
         for tag in tags:
             if len(queries) >= effective_limit:
                 break
+            if no_seafood and tag == "seafood":
+                continue
             term = SEARCH_TERMS.get(tag)
             if not term:
                 continue
-            if matches_tokens(term, _FOOD_TOKENS) and has_bucket(_FOOD_TOKENS):
+            if matches_tokens(term, _FOOD_TOKENS) and (skip_all_meals or has_bucket(_FOOD_TOKENS)):
                 continue
             add(term)
         for fallback in ("điểm du lịch nổi tiếng", "địa điểm tham quan thiên nhiên", "quán ăn ngon"):
             if len(queries) >= effective_limit:
                 break
-            if matches_tokens(fallback, _FOOD_TOKENS) and has_bucket(_FOOD_TOKENS):
+            if matches_tokens(fallback, _FOOD_TOKENS) and (skip_all_meals or has_bucket(_FOOD_TOKENS)):
                 continue
             add(fallback)
         return queries[:effective_limit]

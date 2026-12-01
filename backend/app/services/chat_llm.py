@@ -176,7 +176,11 @@ def _build_prompt(request: ChatRequest) -> str:
         "Chú ý: 'củ'/'tr'/'triệu' -> VND (vd 5 củ = 5000000); 'cuối tuần'/'ngày mai'/'30-11' -> ISO +07:00; "
         "'tự túc' -> self, 'thuê xe' -> rental, 'đặt xe' -> booked; "
         "tách người lớn/trẻ em/người già vào partyComposition (có người già -> pace='relaxed'); "
-        "không thịt heo/Halal -> dietaryConstraints=['no_pork','halal'], dị ứng hải sản -> 'no_seafood'; "
+        "không thịt heo/Halal -> dietaryConstraints=['no_pork','halal'], dị ứng/không ăn hải sản -> 'no_seafood', ăn chay -> 'vegetarian'; "
+        "bỏ/không cần/khỏi xếp bữa (vd 'k cần đi ăn', 'khỏi xếp quán ăn', 'bỏ ăn sáng', 'không ăn tối') -> "
+        "dietaryConstraints=['skip_all_meals'|'skip_breakfast'|'skip_lunch'|'skip_dinner'] (KHÔNG nhét câu phủ định vào wishes!); "
+        "né/tránh loại hình hay địa điểm nào (vd 'đừng chọn bar', 'không thích chợ đêm') -> đưa vào avoid, KHÔNG đưa vào wishes; "
+        "wishes CHỈ chứa những trải nghiệm khách MUỐN đi/muốn làm; "
         "'không chơi tối' -> activeSessions=['morning','afternoon'], 'không chơi sáng' -> ['afternoon','evening']; "
         "'chơi X điểm' -> stopsPerDay; "
         "QUAN TRỌNG: Mọi địa danh / điểm tham quan / quán cụ thể có tên riêng mà người dùng nhắc muốn đi "
@@ -305,7 +309,9 @@ _MUST_VISIT_INTENT_RE = re.compile(
 )
 
 
-def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> ChatDraft:
+def _merge_patch(
+    base_draft: ChatDraft, patch: dict, *, message: str = "", limit_notes: list[str] | None = None,
+) -> ChatDraft:
     data = base_draft.model_dump()
     if not isinstance(patch, dict):
         return base_draft
@@ -316,7 +322,27 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
     for key in scalar_keys:
         val = patch.get(key)
         if val is not None and val != "":
-            if key == "travelMode":
+            if key == "days":
+                try:
+                    d_val = int(val)
+                except (TypeError, ValueError):
+                    continue
+                if d_val < 1 or d_val > 7:
+                    if limit_notes is not None:
+                        limit_notes.append("Hiện tại hệ thống hỗ trợ tối đa 7 ngày, bạn chọn lại số ngày (1–7 ngày) giúp mình nhé.")
+                    continue
+                val = d_val
+            elif key == "travelers":
+                try:
+                    t_val = int(val)
+                except (TypeError, ValueError):
+                    continue
+                if t_val < 1 or t_val > 20:
+                    if limit_notes is not None:
+                        limit_notes.append("Hiện tại hệ thống hỗ trợ tối đa 20 người, bạn chọn lại số người (1–20 người) giúp mình nhé.")
+                    continue
+                val = t_val
+            elif key == "travelMode":
                 mode_aliases = {
                     "FOUR_WHEELER": "DRIVE", "CAR": "DRIVE", "OTO": "DRIVE", "O_TO": "DRIVE",
                     "MOTORBIKE": "TWO_WHEELER", "BIKE": "TWO_WHEELER", "XE_MAY": "TWO_WHEELER",
@@ -338,7 +364,7 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
             if seniors > 0 and not patch.get("pace"):
                 data["pace"] = "relaxed"
     if isinstance(patch.get("stopsPerDay"), list) and patch["stopsPerDay"]:
-        clamped = [max(3, min(10, int(x))) for x in patch["stopsPerDay"][:5] if isinstance(x, (int, float))]
+        clamped = [max(3, min(10, int(x))) for x in patch["stopsPerDay"][:7] if isinstance(x, (int, float))]
         if clamped:
             data["stopsPerDay"] = clamped
     if isinstance(patch.get("activeSessions"), list) and patch["activeSessions"]:
@@ -361,7 +387,7 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
         current_timings = dict(data.get("mustVisitTimings") or {})
         existing_wishes = (data.get("wishes") or "").strip()
         for raw in raw_items:
-            place_name, inline_timing = split_place_and_timing(raw, max_days=data.get("days") or 5)
+            place_name, inline_timing = split_place_and_timing(raw, max_days=data.get("days") or 7)
             if not place_name:
                 continue
             if not forced_intent and is_generic_category_phrase(place_name):
@@ -382,7 +408,7 @@ def _merge_patch(base_draft: ChatDraft, patch: dict, *, message: str = "") -> Ch
         for raw_key, raw_val in patch["mustVisitTimings"].items():
             if not isinstance(raw_key, str) or not isinstance(raw_val, dict):
                 continue
-            clean_key, _ = split_place_and_timing(raw_key, max_days=data.get("days") or 5)
+            clean_key, _ = split_place_and_timing(raw_key, max_days=data.get("days") or 7)
             key = clean_key or raw_key.strip()
             if not key or is_generic_category_phrase(key):
                 continue
@@ -480,10 +506,12 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
             "readyToPlan": False,
         }
 
+    limit_notes: list[str] = []
     try:
-        draft = _merge_patch(request.draft, llm_result.get("draftPatch") or {}, message=request.message)
+        draft = _merge_patch(request.draft, llm_result.get("draftPatch") or {}, message=request.message, limit_notes=limit_notes)
     except Exception:
         return chat(request)
+    limit_prefix = (" ".join(dict.fromkeys(limit_notes)) + "\n\n") if limit_notes else ""
 
     if request.hasPlan:
         llm_replan = _build_llm_replan_action(llm_result.get("replanAction"), draft)
@@ -541,7 +569,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
                 and not re.search(r"(day du|du thong tin|len lich|tao lich ngay)", plain(s))
             ]
             clean_ack = safe_sentences[0] if safe_sentences else ""
-        reply_text = f"{island_note}{clean_ack} {question}".strip() if clean_ack else f"{island_note}{question}"
+        reply_text = f"{limit_prefix}{island_note}{clean_ack} {question}".strip() if clean_ack else f"{limit_prefix}{island_note}{question}"
         merged_sugg = [*island_suggestion, *(default_sugg or llm_suggestions)]
         return {
             "reply": reply_text,
@@ -555,7 +583,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         day_hint = f" và ngày mấy (1–{draft.days})" if (draft.days or 1) > 1 else ""
         return {
             "reply": (
-                f"{island_note}Bạn muốn ghé điểm bắt buộc “{pending_place}” vào khung giờ nào{day_hint}? "
+                f"{limit_prefix}{island_note}Bạn muốn ghé điểm bắt buộc “{pending_place}” vào khung giờ nào{day_hint}? "
                 "Bạn có thể chọn buổi, nhập giờ cụ thể (vd 16:30 hoặc Ngày 2 16:30), hoặc chọn Tự động để mình tự sắp xếp hợp lý."
             ),
             "draft": draft.model_dump(),
@@ -572,7 +600,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         return chat(request)
 
     return {
-        "reply": f"{island_note}{llm_reply or 'Mình đã có đủ điều kiện chuyến đi. Gửi video hoặc bấm Tạo lịch ngay nhé.'}",
+        "reply": f"{limit_prefix}{island_note}{llm_reply or 'Mình đã có đủ điều kiện chuyến đi. Gửi video hoặc bấm Tạo lịch ngay nhé.'}",
         "draft": draft.model_dump(),
         "nextField": None,
         "suggestions": list(dict.fromkeys([*island_suggestion, *(llm_suggestions or ["Ưu tiên yên tĩnh, cà phê và biển", "Ưu tiên ẩm thực địa phương"])]))[:5],

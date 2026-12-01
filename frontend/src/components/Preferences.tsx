@@ -72,7 +72,7 @@ export function Preferences({ value, onSave, disabled }: Props) {
           {transportNumber('extraVnd', 'Phí đường, đỗ xe hoặc phụ phí ngoài giá trên', 0, 1000000000)}
         </div>
       </fieldset>}
-      {number('days', 'Số ngày', 1, 5)}{number('travelers', 'Số người', 1, 20)}
+      {number('days', 'Số ngày', 1, 7)}{number('travelers', 'Số người', 1, 20)}
       <div className="wide road-limit">
         <label>Giới hạn đường một chiều (km, tùy chọn)<input type="number" min={Math.max(0.1, range.minimum ?? 0)} max={maxRoadKm} step="any"
           placeholder="Tự động (1500 km)" value={draft.maxOneWayKm ?? ''} onChange={e => set('maxOneWayKm', e.target.value === '' ? null : e.target.valueAsNumber)} /></label>
@@ -100,7 +100,7 @@ export function Preferences({ value, onSave, disabled }: Props) {
       </select></label>
       <div className="wide">
         <span style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6 }}>Số địa điểm ghé mỗi ngày (3–10, tùy chọn)</span>
-        <div style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.max(1, draft.days ?? 1)}, minmax(0, 1fr))`, gap: 8 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(72px, 1fr))', gap: 8 }}>
           {Array.from({ length: Math.max(1, draft.days ?? 1) }, (_, idx) => {
             const val = draft.stopsPerDay?.[idx] ?? ''
             return <label key={idx} style={{ fontSize: 12 }}>Ngày {idx + 1}<input type="number" min={3} max={10} placeholder="Tự động" value={val} onChange={e => {

@@ -15,7 +15,7 @@ QUESTIONS = {
 }
 
 
-def _parse_timing_answer(message: str, max_days: int = 5) -> MustVisitTiming | None:
+def _parse_timing_answer(message: str, max_days: int = 7) -> MustVisitTiming | None:
     norm = plain(message).strip()
     if not norm:
         return None
@@ -67,7 +67,7 @@ def is_generic_category_phrase(name: str) -> bool:
     return bool(_GENERIC_CATEGORY_RE.fullmatch(norm))
 
 
-def split_place_and_timing(raw_clause: str, max_days: int = 5) -> tuple[str, MustVisitTiming | None]:
+def split_place_and_timing(raw_clause: str, max_days: int = 7) -> tuple[str, MustVisitTiming | None]:
     cleaned = raw_clause.strip(" ,.;")
     if not cleaned:
         return "", None
@@ -104,7 +104,7 @@ _TRIP_META_CLAUSE_RE = re.compile(
 
 def _extract_inline_must_visits(message: str, draft: ChatDraft) -> None:
     def _add_place(raw_clause: str, *, require_proper: bool = False) -> None:
-        place_part, parsed = split_place_and_timing(raw_clause, max_days=draft.days or 5)
+        place_part, parsed = split_place_and_timing(raw_clause, max_days=draft.days or 7)
         if len(place_part) < 2 or is_generic_category_phrase(place_part):
             return
         norm_part = plain(place_part).strip()
@@ -456,7 +456,7 @@ def chat(request):
         _extract_inline_must_visits(message, draft)
         if field and field.startswith("mustVisitTiming:"):
             target_place = field.split(":", 1)[1]
-            parsed_timing = _parse_timing_answer(message, max_days=draft.days or 5)
+            parsed_timing = _parse_timing_answer(message, max_days=draft.days or 7)
             if parsed_timing is None:
                 raise ValueError()
             draft.mustVisitTimings[target_place] = parsed_timing

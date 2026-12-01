@@ -854,3 +854,97 @@ async def test_overnight_day_end_allows_nightlife_past_midnight_and_blocks_lunch
     scheduled_ids = [s.place.canonicalId for s in days[0].stops]
     assert "bar_midnight" in scheduled_ids
     assert "lunch_midnight" not in scheduled_ids
+
+
+@pytest.mark.asyncio
+async def test_day_order_preserves_nightlife_and_meal_gap_rules():
+    from app.domain.day_order import improve_day_order
+    from app.schemas import PlanStop, RouteLeg
+
+    day_start = datetime(2026, 12, 1, 9, 0, tzinfo=VN)
+    day_end = day_start.replace(hour=23, minute=0)
+    prefs = Preferences(
+        origin="origin:dl", region="Đà Lạt", startAt=day_start, days=1, dayEndHour=23,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=3_000_000, travelers=2, pace="balanced",
+    )
+    sight = _make_place("sight_a", "Dinh Bảo Đại", category="tourist_attraction", tags=["explore"], duration=60, score=85, day_start=day_start)
+    bar = _make_place("bar_a", "Chill Cocktail Bar", category="bar", tags=["music"], duration=60, score=88, day_start=day_start)
+    # Bar opens early in raw data, and has a 30-min wait after sight so improve_day_order runs,
+    # but moving bar_a before sight_a into 09:05 must be rejected by nightlife >= 18:00 guard.
+    leg1 = RouteLeg(fromPlaceId="origin:dl", toPlaceId="sight_a", mode="DRIVE", departureTime=day_start, distanceMeters=2000, durationSeconds=300, routeStatus="OK", source="test", fetchedAt=day_start)
+    leg2 = RouteLeg(fromPlaceId="sight_a", toPlaceId="bar_a", mode="DRIVE", departureTime=day_start + timedelta(hours=1, minutes=10), distanceMeters=2000, durationSeconds=300, routeStatus="OK", source="test", fetchedAt=day_start)
+    ret_leg = RouteLeg(fromPlaceId="bar_a", toPlaceId="origin:dl", mode="DRIVE", departureTime=day_start + timedelta(hours=10), distanceMeters=2000, durationSeconds=300, routeStatus="OK", source="test", fetchedAt=day_start)
+    stops = [
+        PlanStop(place=sight, arriveAt=day_start + timedelta(minutes=10), departAt=day_start + timedelta(minutes=70), visitDurationMinutes=60, openAtArrival=True, openForFullVisit=True, locked=False, leg=leg1, issues=[]),
+        PlanStop(place=bar, arriveAt=day_start.replace(hour=18, minute=0), departAt=day_start.replace(hour=19, minute=0), visitDurationMinutes=60, openAtArrival=True, openForFullVisit=True, locked=False, leg=leg2, issues=[]),
+    ]
+    matrix = {
+        ("origin:dl", "sight_a"): leg1,
+        ("sight_a", "bar_a"): leg2,
+        ("origin:dl", "bar_a"): leg1.model_copy(update={"toPlaceId": "bar_a"}),
+        ("bar_a", "sight_a"): leg2.model_copy(update={"fromPlaceId": "bar_a", "toPlaceId": "sight_a"}),
+        ("sight_a", "origin:dl"): ret_leg.model_copy(update={"fromPlaceId": "sight_a"}),
+        ("bar_a", "origin:dl"): ret_leg,
+    }
+    reordered, _, change = await improve_day_order(stops, ret_leg, day_start, day_end, "origin:dl", prefs, _StaticRoutes(), matrix)
+    assert [s.place.canonicalId for s in reordered] == ["sight_a", "bar_a"]
+    assert change is None
+
+
+@pytest.mark.asyncio
+async def test_negated_seafood_and_skip_all_meals_dietary_constraints():
+    from app.config import Settings
+    from app.providers.serper_places import SerperPlaces
+    from app.schemas import ExperienceDNA
+    from app.services.intent_parser import parse_wishes
+
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    prefs_no_seafood = Preferences(
+        origin="TP.HCM", region="Vũng Tàu", startAt=day_start, days=2, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="destination", budgetVnd=3_000_000, travelers=2,
+        wishes="đừng chọn hải sản, k ăn hải sản, thích biển",
+        dietaryConstraints=["no_seafood"],
+    )
+    intent = parse_wishes(prefs_no_seafood)
+    assert "seafood" not in intent.soft_tags
+    assert "sea" in intent.soft_tags
+
+    serper = SerperPlaces(type("H", (), {"settings": Settings(demo_provider=False)})())
+    dna = ExperienceDNA(scenes=[], mood=[], activityTags=intent.soft_tags, aestheticTags=[], unknowns=[], confidence=0.9, activities=[])
+    queries = serper._build_discover_queries(dna, intent.soft_tags, prefs_no_seafood, 5)
+    assert not any("hải sản" in q.lower() for q in queries), queries
+    assert any("quán ăn" in q.lower() for q in queries), queries
+
+    prefs_skip_meals = Preferences(
+        origin="origin:dl", region="Đà Lạt", startAt=day_start, days=1, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=3_000_000, travelers=2,
+        wishes="tham quan", dietaryConstraints=["skip_all_meals"],
+    )
+    queries_no_food = serper._build_discover_queries(dna, ["explore"], prefs_skip_meals, 4)
+    assert not any("quán ăn" in q.lower() or "nhà hàng" in q.lower() for q in queries_no_food), queries_no_food
+
+
+def test_seven_day_limit_and_chat_llm_overflow_preserves_valid_fields():
+    from app.schemas import ChatDraft
+    from app.services.chat_llm import _merge_patch
+
+    p7 = Preferences(
+        origin="TP.HCM", region="Đà Lạt", startAt=datetime(2026, 12, 1, 8, 0, tzinfo=VN),
+        days=7, dayEndHour=22, travelMode="DRIVE", tripEnd="destination", budgetVnd=7_000_000, travelers=4,
+    )
+    assert p7.days == 7
+
+    notes: list[str] = []
+    merged = _merge_patch(
+        ChatDraft(),
+        {"origin": "TP.HCM", "region": "Đà Lạt", "days": 10, "travelers": 25, "budgetVnd": 9000000, "travelMode": "TWO_WHEELER"},
+        message="đi Đà Lạt từ Sài Gòn 10 ngày 25 người 9 triệu xe máy",
+        limit_notes=notes,
+    )
+    assert merged.origin == "TP.HCM"
+    assert merged.region == "Đà Lạt"
+    assert merged.budgetVnd == 9000000
+    assert merged.travelMode == "TWO_WHEELER"
+    assert merged.days is None
+    assert merged.travelers is None
+    assert len(notes) == 2

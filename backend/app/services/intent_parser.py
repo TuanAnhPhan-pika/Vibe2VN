@@ -16,9 +16,20 @@ def plain(text):
     return "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c)).replace("đ", "d")
 
 
+_NEGATED_CLAUSE_RE = re.compile(
+    r"\b(?:khong|ko|k|khoi|dung|ne|tranh|kieng|di ung|bo qua|bo|ghet|chan)\s+"
+    r"(?:can\s+)?(?:(?:xep|chon|di|ghe|an|uong)\s+)*[^,;.\n]{1,40}"
+)
+
+
+def strip_negated_clauses(text: str) -> str:
+    """Remove negated preference clauses from normalized (plain) text before soft-tag extraction."""
+    return _NEGATED_CLAUSE_RE.sub(" ", text)
+
+
 def parse_wishes(prefs: Preferences) -> TripIntent:
     """B. Extract preferences and unresolved place names from the user's wishes."""
-    text = plain(prefs.wishes)
+    text = strip_negated_clauses(plain(prefs.wishes))
     tags = []
     for words, tag in [
         (('bien', 'hoang hon'), 'sea'),
@@ -39,6 +50,10 @@ def parse_wishes(prefs: Preferences) -> TripIntent:
     ]:
         if any(word in text for word in words):
             tags.append(tag)
+    dietary_set = {plain(d) for d in (prefs.dietaryConstraints or [])}
+    avoid_set = {plain(a) for a in (prefs.avoid or [])}
+    if "no_seafood" in dietary_set or any("hai san" in x for x in (*dietary_set, *avoid_set)):
+        tags = [t for t in tags if t != "seafood"]
     must, avoid = list(prefs.mustVisit), list(prefs.avoid)
     # Semicolon/newline-delimited clauses allow predictable, inspectable hard constraints.
     for clause in re.split(r"[;\n]", prefs.wishes):

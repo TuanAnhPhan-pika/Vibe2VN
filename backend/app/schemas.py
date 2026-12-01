@@ -54,7 +54,7 @@ MustVisitTimingMode = Literal["any", "morning", "lunch", "afternoon", "evening",
 class MustVisitTiming(Schema):
     mode: MustVisitTimingMode = "any"
     exactTime: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    day: int | None = Field(default=None, ge=1, le=5)
+    day: int | None = Field(default=None, ge=1, le=7)
 TimeSlotName = Literal["early_morning", "morning", "lunch", "afternoon", "sunset", "evening", "night", "any"]
 
 
@@ -82,7 +82,7 @@ class Preferences(Schema):
     region: str = Field(min_length=2, max_length=200)
     maxOneWayKm: float = Field(default=150, gt=0, le=MAX_ROAD_KM)
     startAt: datetime
-    days: int = Field(default=1, ge=1, le=5)
+    days: int = Field(default=1, ge=1, le=7)
     dayEndHour: int = Field(default=22, ge=12, le=26)
     vibeMode: VibeMode = "balanced"
     travelMode: Mode = "DRIVE"
@@ -483,7 +483,7 @@ class ChatDraft(Schema):
     origin: str | None = Field(default=None, max_length=200)
     region: str | None = Field(default=None, max_length=200)
     startAt: str | None = Field(default=None, max_length=60)
-    days: int | None = Field(default=None, ge=1, le=5)
+    days: int | None = Field(default=None, ge=1, le=7)
     travelMode: Mode | None = None
     tripEnd: TripEnd | None = None
     transport: Transport | None = None
