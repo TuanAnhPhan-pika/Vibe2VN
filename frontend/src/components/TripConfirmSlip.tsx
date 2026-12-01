@@ -96,7 +96,7 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
           />
         </label>
 
-        <label className="trip-slip-field">
+        <label className="trip-slip-field trip-slip-wide">
           <span>Khởi hành</span>
           <input
             type="datetime-local"
@@ -116,6 +116,18 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
             {Array.from({ length: 15 }, (_, i) => i + 12).map(h => (
               <option key={h} value={h}>{formatEndHour(h)}</option>
             ))}
+          </select>
+        </label>
+
+        <label className="trip-slip-field">
+          <span>Kết thúc ngày</span>
+          <select
+            disabled={busy}
+            value={draft.tripEnd}
+            onChange={e => onChange(prev => ({ ...prev, tripEnd: e.target.value as TripEnd }))}
+          >
+            <option value="destination">Ở lại điểm đến</option>
+            <option value="origin">Về điểm xuất phát</option>
           </select>
         </label>
 
@@ -171,21 +183,6 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
         </label>
 
         <label className="trip-slip-field">
-          <span>Ngân sách (VND)</span>
-          <input
-            type="number"
-            min={1}
-            step={100000}
-            disabled={busy}
-            value={draft.budgetVnd ?? ''}
-            onChange={e => {
-              const raw = e.target.value === '' ? null : Math.max(1, Math.round(Number(e.target.value)))
-              onChange(prev => ({ ...prev, budgetVnd: Number.isFinite(raw) ? raw : null }))
-            }}
-          />
-        </label>
-
-        <label className="trip-slip-field">
           <span>Nhịp độ</span>
           <select
             disabled={busy}
@@ -198,16 +195,19 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
           </select>
         </label>
 
-        <label className="trip-slip-field">
-          <span>Kết thúc ngày</span>
-          <select
+        <label className="trip-slip-field trip-slip-wide">
+          <span>Ngân sách (VND)</span>
+          <input
+            type="number"
+            min={1}
+            step={100000}
             disabled={busy}
-            value={draft.tripEnd}
-            onChange={e => onChange(prev => ({ ...prev, tripEnd: e.target.value as TripEnd }))}
-          >
-            <option value="destination">Ở lại điểm đến</option>
-            <option value="origin">Về điểm xuất phát</option>
-          </select>
+            value={draft.budgetVnd ?? ''}
+            onChange={e => {
+              const raw = e.target.value === '' ? null : Math.max(1, Math.round(Number(e.target.value)))
+              onChange(prev => ({ ...prev, budgetVnd: Number.isFinite(raw) ? raw : null }))
+            }}
+          />
         </label>
       </div>
 

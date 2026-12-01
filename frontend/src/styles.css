@@ -3754,7 +3754,8 @@ body {
   padding: 4px 5px;
 }
 
-.trip-slip-wishes {
+.trip-slip-wishes,
+.trip-slip-wide {
   grid-column: 1 / -1;
 }
 

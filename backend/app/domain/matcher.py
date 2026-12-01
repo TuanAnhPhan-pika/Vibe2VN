@@ -23,10 +23,33 @@ def _matches_avoid(place_name: str, target: str) -> bool:
     return bool(re.search(rf"(?:^|\b){re.escape(norm_target)}(?:\b|$)", plain(place_name)))
 
 
-def filter_avoided(candidates, avoid_names, locked):
+def filter_avoided(candidates, avoid_names, locked, *, dietary_constraints=None):
+    avoid_norm = [plain(a).strip() for a in (avoid_names or []) if a]
+    diet_norm = [plain(d).strip() for d in (dietary_constraints or []) if d]
+    avoid_seafood = "no_seafood" in diet_norm or any(
+        k in item for item in (*avoid_norm, *diet_norm) for k in ("hai san", "seafood")
+    )
+    avoid_bar = any(re.search(r"\b(bar|pub|lounge|club|nightlife)\b", item) for item in avoid_norm)
+    avoid_cafe = any(re.search(r"\b(cafe|ca phe|coffee)\b", item) for item in avoid_norm)
+    avoid_karaoke = any("karaoke" in item for item in avoid_norm)
+
     allowed = []
     for place in candidates:
-        avoided = place.canonicalId in avoid_names or any(
+        text = plain(f"{place.name} {place.category} {' '.join(place.tags)}")
+        kind = venue_kind(place)
+        category_avoided = (
+            (avoid_seafood and (
+                kind == "seafood"
+                or bool(re.search(r"\b(hai san|seafood|quan oc|oc |ghe|cua|tom|muc|hau|van chai|ganh hao|lang chai)\b", text))
+            ))
+            or (avoid_bar and (
+                kind == "nightlife"
+                or bool(re.search(r"\b(bar|pub|lounge|club|cocktail|beer club)\b", text))
+            ))
+            or (avoid_cafe and kind == "cafe")
+            or (avoid_karaoke and "karaoke" in text)
+        )
+        avoided = place.canonicalId in avoid_names or category_avoided or any(
             _matches_avoid(place.name, name) for name in avoid_names if name
         )
         if avoided and place.canonicalId in locked:

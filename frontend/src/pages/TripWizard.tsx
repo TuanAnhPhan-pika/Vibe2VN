@@ -188,10 +188,11 @@ export default function TripWizard() {
   const canReplan = lastPlan && video === plannedVideo && sourceLink === plannedLink &&
     draft.useDemoVideo === lastPlan.preferences.useDemoVideo
   const completeDraft = ready(draft) ? draft : null
-  const canSubmit = !busy && completeDraft !== null
+  const waitingMustVisitTiming = Boolean(field?.startsWith('mustVisitTiming:'))
+  const canSubmit = !busy && completeDraft !== null && !waitingMustVisitTiming
   const highlightPlan = canSubmit && (!canReplan || JSON.stringify(draft) !== JSON.stringify(lastPlan?.preferences))
   const [slipOpened, setSlipOpened] = useState(false)
-  const showSlip = highlightPlan || (slipOpened && !lastPlan)
+  const showSlip = !waitingMustVisitTiming && (highlightPlan || (slipOpened && !lastPlan))
   const videoLabel = video ? video.name : sourceLink ? (sourcePlatform?.platform || sourceLink) : draft.useDemoVideo ? 'Video minh họa (MOCK)' : null
   const sourceLabel = statusError ? 'Chưa kết nối backend' : !status ? 'Đang kiểm tra kết nối' : status.demo ? 'Chế độ mẫu · MOCK' : 'Nguồn API · xem trạng thái'
   const conflicts = placeConflicts(error)
@@ -203,7 +204,7 @@ export default function TripWizard() {
   }
   async function loadStatus() { try { setStatus(await api.status()); setStatusError(false) } catch { setStatusError(true) } }
   useEffect(() => { return () => active.current?.abort() }, [])
-  useEffect(() => { if (highlightPlan) setSlipOpened(true) }, [highlightPlan])
+  useEffect(() => { if (highlightPlan && !waitingMustVisitTiming) setSlipOpened(true) }, [highlightPlan, waitingMustVisitTiming])
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'instant' }) }, [messages, busy, error, showSlip])
 
   async function run(task: (signal: AbortSignal) => Promise<void>, text: string, retry: () => void) {
@@ -217,7 +218,12 @@ export default function TripWizard() {
   function acceptPlan(plan: Plan) {
     setVersions(prev => [...prev, plan]); setViewVersion(null); setDraft(plan.preferences); setSlipOpened(false)
     const modeChip = plan.preferences.travelMode === 'TWO_WHEELER' ? 'Đổi sang ô tô' : 'Đổi sang xe máy'
-    setSuggestions(['Kéo dài tới 00:00', 'Thêm bar chill & ăn đêm', modeChip, 'Tính lại lịch'])
+    const avoidsBar = plan.preferences.avoid.some(a => /bar|pub|lounge|club|nightlife/i.test(a))
+    setSuggestions(
+      avoidsBar
+        ? ['Kéo dài tới 00:00', modeChip, 'Tính lại lịch']
+        : ['Kéo dài tới 00:00', 'Thêm bar chill & ăn đêm', modeChip, 'Tính lại lịch'],
+    )
     setMobileView('plan')
     add('assistant', plan.itineraryVersion === 1 ? 'Mình đã dựng lịch từ những điều kiện bạn cung cấp. Bạn có thể xem bản đồ tương tác, lọc theo ngày và nhắn thêm để tinh chỉnh lịch bên phải nhé.' : `Đã cập nhật lịch V${plan.itineraryVersion} ở bảng bên phải. Xem mục Video & Nguồn để đối chiếu các thay đổi.`, plan)
   }
@@ -232,7 +238,7 @@ export default function TripWizard() {
       acceptPlan(await api.generate(normalizedPrefs, attached, link, signal))
       setPlannedVideo(attached)
       setPlannedLink(link)
-    }, status?.demo ? 'Đang lập và kiểm tra lịch minh họa…' : 'Đang phân tích video, tìm địa điểm và kiểm tra lịch trình…', () => generate(normalizedPrefs, attached, link))
+    }, status?.demo ? 'Đang lập và kiểm tra lịch minh họa…' : (attached || link ? 'Đang phân tích video, tìm địa điểm và kiểm tra lịch trình…' : 'Đang tìm địa điểm và kiểm tra lịch trình…'), () => generate(normalizedPrefs, attached, link))
   }
   function replan(action: ReplanAction) {
     if (!lastPlan) return
@@ -531,7 +537,7 @@ export default function TripWizard() {
                 Chỉnh
               </button>
             </div>
-            {canSubmit && <button type="button" className="chat-readiness-cta" disabled={busy} onClick={triggerReplan}>
+            {canSubmit && !showSlip && <button type="button" className="chat-readiness-cta" disabled={busy} onClick={triggerReplan}>
               <Compass size={14} />Tạo lịch
             </button>}
           </div>

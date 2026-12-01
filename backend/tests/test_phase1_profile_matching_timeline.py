@@ -950,3 +950,21 @@ def test_seven_day_limit_and_chat_llm_overflow_preserves_valid_fields():
     assert merged.days is None
     assert merged.travelers is None
     assert len(notes) == 2
+
+
+def test_filter_avoided_catches_seafood_and_bar_category_synonyms():
+    from app.domain.matcher import filter_avoided
+
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    places = [
+        _make_place("oc", "Ốc Tự Nhiên Vũng Tàu - Ốc Tự Nhiên 2", category="restaurant", tags=["food"], day_start=day_start),
+        _make_place("ghe", "Bánh Canh Ghẹ Quận Nhất", category="restaurant", tags=["food"], day_start=day_start),
+        _make_place("vanchai", "Nhà Hàng Vạn Chài", category="restaurant", tags=["food"], day_start=day_start),
+        _make_place("ganhhao", "Nhà hàng Gành Hào 1", category="restaurant", tags=["food"], day_start=day_start),
+        _make_place("sono", "SONÓ Coffee and Lounge", category="cafe", tags=["cafe"], day_start=day_start),
+        _make_place("park", "Công viên Bãi Trước", category="park", tags=["nature"], day_start=day_start),
+        _make_place("com", "Quán cơm tấm Ngày Xưa", category="restaurant", tags=["food"], day_start=day_start),
+    ]
+    kept = filter_avoided(places, ["hải sản", "bar"], set())
+    kept_ids = {p.canonicalId for p in kept}
+    assert kept_ids == {"park", "com"}
