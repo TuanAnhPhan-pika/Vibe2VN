@@ -408,15 +408,14 @@ export function Results({
 
   useEffect(() => {
     const key = `${plan.generatedAt}:${plan.itineraryVersion}`
-    if (lastAnimatedPlan.current !== key) {
+    if (!historical && plan.days.some(d => d.stops.length > 0) && lastAnimatedPlan.current !== key) {
       lastAnimatedPlan.current = key
-      setIntroActive(false)
-      setPlayIntro(false)
-      setFullMap(false)
-      setRevealedCount(Infinity)
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        startIntro(plan.days.length > 1 ? null : (plan.days[0]?.day ?? 1))
+      }
     }
     return () => { introCancelRef.current?.() }
-  }, [plan.generatedAt, plan.itineraryVersion])
+  }, [plan.generatedAt, plan.itineraryVersion, historical, plan.days])
 
   useEffect(() => {
     if (!fullMap && !introActive) return
