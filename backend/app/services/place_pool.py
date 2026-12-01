@@ -80,7 +80,10 @@ def activity_phrases(dna, *, limit: int = 4) -> list[str]:
     return phrases
 
 
-def experience_queries(tags, region, dna=None):
+def experience_queries(tags, region, dna=None, *, dietary_constraints=None):
+    diet_norm = {plain(d) for d in (dietary_constraints or []) if d}
+    skip_all_meals = "skip_all_meals" in diet_norm
+    vegetarian = any(k in item for item in diet_norm for k in ("vegetarian", "vegan", "an chay", "chay"))
     terms = archetype_queries(dna, limit=4)
     for phrase in activity_phrases(dna, limit=2):
         if phrase not in terms:
@@ -91,11 +94,18 @@ def experience_queries(tags, region, dna=None):
         if len(terms) >= 5:
             break
     if len(terms) < 2:
-        terms.extend(term for term in ("điểm tham quan", "quán ăn địa phương") if term not in terms)
+        fallback_food = "quán ăn chay ngon" if vegetarian else "quán ăn địa phương"
+        terms.extend(term for term in ("điểm tham quan", fallback_food) if term not in terms)
     terms = terms[:5]
-    for meal_term in ("quán ăn sáng phở bún bánh mì", "quán ăn nhà hàng ngon"):
-        if meal_term not in terms:
-            terms.append(meal_term)
+    if not skip_all_meals:
+        meal_terms = (
+            ("quán ăn chay cơm chay", "nhà hàng chay ngon")
+            if vegetarian
+            else ("quán ăn sáng phở bún bánh mì", "quán ăn nhà hàng ngon")
+        )
+        for meal_term in meal_terms:
+            if meal_term not in terms:
+                terms.append(meal_term)
     return [f"{term} {region}" for term in terms[:7]]
 
 
@@ -107,10 +117,16 @@ def _has_diacritics(value: str) -> bool:
     return _norm_accent(value) != plain(value).strip()
 
 
+def _strip_beach_prefix(norm_value: str) -> str:
+    return re.sub(r"^(?:bai tam|bai bien|bai|bien)\s+", "bien ", norm_value).strip()
+
+
 def _exact_place_name_match(candidate_name: str, requested_name: str, region: str = "") -> bool:
     req = _norm_accent(requested_name)
     cand = _norm_accent(candidate_name)
     req_with_region = _norm_accent(f"{requested_name} {region}") if region else ""
+    if _strip_beach_prefix(plain(cand)) == _strip_beach_prefix(plain(req)) and plain(req).startswith(("bien ", "bai ")):
+        return True
     if _has_diacritics(requested_name):
         # Respect Vietnamese diacritics so "Phố cổ Hà Nội" never silently matches "Phở Cổ Hà Nội".
         if cand == req or (req_with_region and cand == req_with_region):
@@ -262,7 +278,7 @@ class PlaceDataPool:
             else:
                 results, serp_places = await goong_task, []
         else:
-            queries = experience_queries(tags, prefs.region, dna=dna)
+            queries = experience_queries(tags, prefs.region, dna=dna, dietary_constraints=prefs.dietaryConstraints)
             results = await asyncio.gather(*(self.places.search(q, prefs, search_center) for q in queries), return_exceptions=True)
             serp_places = []
         warnings, by_id = [], {}
@@ -359,10 +375,14 @@ class PlaceDataPool:
         dietary_set = {plain(d) for d in (prefs.dietaryConstraints or [])}
         avoid_set = {plain(a) for a in (prefs.avoid or [])}
         skip_all_meals = "skip_all_meals" in dietary_set
+        vegetarian = any(k in item for item in dietary_set for k in ("vegetarian", "vegan", "an chay", "chay"))
         no_seafood = "no_seafood" in dietary_set or any("hai san" in x for x in (*dietary_set, *avoid_set))
         queries: list[str] = []
         if need_food and not skip_all_meals:
-            queries.append("nhà hàng ăn tối ngon" if no_seafood else "quán ăn đặc sản ngon")
+            if vegetarian:
+                queries.extend(["nhà hàng chay ngon", "quán ăn chay cơm chay"])
+            else:
+                queries.append("nhà hàng ăn tối ngon" if no_seafood else "quán ăn đặc sản ngon")
         if need_explore:
             queries.append("điểm tham quan đẹp")
         if not queries:

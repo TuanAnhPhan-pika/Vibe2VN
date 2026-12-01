@@ -296,6 +296,7 @@ function suggestedActivityText(
   const combined = `${stop.place.name} ${stop.place.category} ${(stop.place.experienceFeatures ?? []).join(' ')}`.toLowerCase()
   const isNightlife = /\b(bar|pub|club|nightlife|lounge|cocktail|nobar|speakeasy)\b/.test(combined)
   const isCafe = !isNightlife && /coffee|cafe|tea|bakery|cà phê|ca phe/.test(combined)
+  const isFood = !isNightlife && !isCafe && /restaurant|food|dining|seafood|eatery|mì quảng|mỳ quảng|bún|phở|cơm|lẩu|nướng|chay|hải sản|bánh căn|bánh xèo|bánh mì|quán ăn|nhà hàng/.test(combined)
 
   if (stop.matchedActivityIndex != null && activities[stop.matchedActivityIndex]) {
     const matchedName = activities[stop.matchedActivityIndex].name
@@ -315,6 +316,11 @@ function suggestedActivityText(
   }
   if (isNightlife) {
     return 'Gợi ý hoạt động: Chill bar đêm, đồ uống & âm nhạc'
+  }
+  if (isFood) {
+    return /chay|vegetarian|vegan/.test(combined)
+      ? 'Gợi ý hoạt động: Thưởng thức ẩm thực chay'
+      : 'Gợi ý hoạt động: Thưởng thức ẩm thực địa phương'
   }
   if (isCafe) {
     if (periodKey === 'morning' && arriveHour < 10) {
@@ -505,17 +511,30 @@ export function Results({
     {view === 'evidence' ? <div className="layla-evidence-wrap">
       <div className="evidence">
         <div className="evidence-head">
-          <h3>Nguồn dữ liệu &amp; Đối chiếu video</h3>
+          <h3>Nguồn dữ liệu &amp; Đối chiếu {hasRealVideo ? 'video' : 'yêu cầu'}</h3>
           <button type="button" className="layla-pill-btn" onClick={() => setView('itinerary')}>← Quay lại lịch trình</button>
         </div>
-        {plan.sources.map((s, index) => <p key={`${s.provider}-${index}`}>
+        {(plan.changes?.length ?? 0) > 0 && <>
+          <h3>Thay đổi ở phiên bản V{plan.itineraryVersion}</h3>
+          <ul>
+            {plan.changes.map((chg, i) => (
+              <li key={i}>
+                {chg.name ? <><strong>{chg.name}</strong>: </> : null}
+                {chg.reason || chg.type}
+              </li>
+            ))}
+          </ul>
+        </>}
+        {Array.from(
+          new Map(plan.sources.map(s => [`${s.attribution || s.provider}|${s.status}`, s])).values()
+        ).map((s, index) => <p key={`${s.provider}-${index}`}>
           <strong>{s.attribution || s.provider}</strong> · {s.status.toUpperCase()}<br />
           <span className="muted">{date(s.fetchedAt)} {clock(s.fetchedAt)}</span>
         </p>)}
         <h3>Vì sao xếp lịch như vậy?</h3>
         {plan.explanations.map((reason, i) => <p key={i}>{reason}</p>)}
         {plan.warnings.length > 0 && <><h3>Điều cần lưu ý</h3><ul>{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></>}
-        <h3>Hoạt động trong video</h3>
+        <h3>{hasRealVideo ? 'Hoạt động trong video' : 'Trải nghiệm mục tiêu từ yêu cầu'}</h3>
         {plan.videoSource && <p className="muted">{plan.videoSource.status === 'fixture' ? 'DNA minh họa (MOCK)' :
           plan.videoSource.kind === 'upload' ? 'Tệp tải lên' : plan.videoSource.provider ?? 'Link tải trực tiếp'}</p>}
         {groups.map((group, index) => {
@@ -529,7 +548,7 @@ export function Results({
             <ol>{group.activityIndices.map(i => {
               const act = activities[i]
               if (!act) return null
-              return <li key={i}><strong>{act.name}</strong> · {videoTime(act.startSeconds)}–{videoTime(act.endSeconds)}{!group.requiredIndices.includes(i) && ' (tùy chọn)'}{act.features.length > 0 && <p className="muted">{act.features.join(' · ')}</p>}</li>
+              return <li key={i}><strong>{act.name}</strong>{hasRealVideo ? ` · ${videoTime(act.startSeconds)}–${videoTime(act.endSeconds)}` : ''}{!group.requiredIndices.includes(i) && ' (tùy chọn)'}{act.features.length > 0 && <p className="muted">{act.features.join(' · ')}</p>}</li>
             })}</ol>
             {!scheduled && offers.slice(0, 3).map(offer => <section key={offer.url}><PackageInfo offer={offer} />
               <p>{offer.note}</p><p className="muted">Đã đối chiếu {offer.matchedIndices.map(i => activities[i]?.name).join(', ')}.</p>
@@ -539,7 +558,7 @@ export function Results({
         {!!activities.length && <ol className="activity-timeline">{activities.map((activity, index) => {
           if (groupedActivities.has(index)) return null
           const scheduled = allStops.some(stop => stop.matchedActivityIndex === index)
-          return <li key={index}><strong>{activity.name}</strong> · {videoTime(activity.startSeconds)}–{videoTime(activity.endSeconds)}
+          return <li key={index}><strong>{activity.name}</strong>{hasRealVideo ? ` · ${videoTime(activity.startSeconds)}–${videoTime(activity.endSeconds)}` : ''}
             <p>{activity.features.join(' · ')}</p>
             <span className="muted">{scheduled ? 'Có điểm tương ứng trong lịch' : 'Chưa có điểm tương ứng trong lịch'}</span>
           </li>
@@ -548,7 +567,7 @@ export function Results({
     </div> : <div className="layla-itinerary-scroll">
       <div className="layla-timeline-container">
         <div className="layla-map-banner" role="region" aria-label="Bản đồ lộ trình chuyến đi">
-          <TripMap compact plan={plan} selectedDay={activeMapDay} focusedLabel={focusedLabel} />
+          {!(fullMap && mapOverlayVisible) && <TripMap compact plan={plan} selectedDay={activeMapDay} focusedLabel={focusedLabel} />}
           <div className="layla-map-banner-actions">
             <button type="button" className="layla-replay-map-btn" title="Phát lại hành trình" aria-label="Phát lại hành trình"
               onClick={() => startIntro(dayFilter)}>

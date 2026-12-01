@@ -29,6 +29,8 @@ def filter_avoided(candidates, avoid_names, locked, *, dietary_constraints=None)
     avoid_seafood = "no_seafood" in diet_norm or any(
         k in item for item in (*avoid_norm, *diet_norm) for k in ("hai san", "seafood")
     )
+    vegetarian = any(k in item for item in diet_norm for k in ("vegetarian", "vegan", "an chay", "chay"))
+    no_pork = any(k in item for item in diet_norm for k in ("no_pork", "halal", "khong thit heo", "khong an heo"))
     avoid_bar = any(re.search(r"\b(bar|pub|lounge|club|nightlife)\b", item) for item in avoid_norm)
     avoid_cafe = any(re.search(r"\b(cafe|ca phe|coffee)\b", item) for item in avoid_norm)
     avoid_karaoke = any("karaoke" in item for item in avoid_norm)
@@ -36,9 +38,26 @@ def filter_avoided(candidates, avoid_names, locked, *, dietary_constraints=None)
     allowed = []
     for place in candidates:
         text = plain(f"{place.name} {place.category} {' '.join(place.tags)}")
+        name_plain = plain(place.name)
         kind = venue_kind(place)
+        is_veg_place = bool(re.search(r"\b(chay|vegetarian|vegan|thuan chay)\b", text))
+        is_non_veg_food = bool(
+            re.search(
+                r"\b(mi quang|my quang|pho bo|pho ga|bun bo|bun cha|bun dau|bun thit|com tam|hai san|seafood|bbq|nuong|lau|ech|ga |bo |heo|lon|oc |vit |ngan |de )\b",
+                text,
+            )
+        )
+        is_pork_food = bool(
+            re.search(r"\b(thit heo|heo quay|suon|com tam|bun cha|bun thit nuong|banh cuon thit|pha lau|long heo|banh trang cuon thit heo)\b", text)
+        )
+        is_transport_agency = place.canonicalId not in locked and bool(
+            re.search(r"\b(nha xe|xe dua don|cho thue xe|cong ty du lich|lu hanh|banaway|travel agency)\b", name_plain)
+        )
         category_avoided = (
-            (avoid_seafood and (
+            is_transport_agency
+            or (vegetarian and (kind in {"restaurant", "seafood"} or is_non_veg_food) and not is_veg_place)
+            or (no_pork and kind in {"restaurant", "seafood"} and is_pork_food and not is_veg_place)
+            or (avoid_seafood and (
                 kind == "seafood"
                 or bool(re.search(r"\b(hai san|seafood|quan oc|oc |ghe|cua|tom|muc|hau|van chai|ganh hao|lang chai)\b", text))
             ))

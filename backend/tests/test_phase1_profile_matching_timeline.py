@@ -1381,3 +1381,104 @@ async def test_night_bar_scheduled_after_dinner_and_view_cafe_not_after_19h():
     assert din_stop.arriveAt < bar_stop.arriveAt
     if cafe_stop is not None:
         assert cafe_stop.arriveAt.hour < 19
+
+
+def test_vegetarian_filter_excludes_meat_and_seafood_keeps_chay():
+    from app.domain.matcher import filter_avoided
+
+    day_start = datetime(2026, 12, 5, 8, 0, tzinfo=VN)
+    mi_quang = _make_place("mq1", "Mì Quảng 1A", category="restaurant", tags=["food"], day_start=day_start)
+    mi_ech = _make_place("mq2", "Mì Quảng Ếch bếp Trang", category="restaurant", tags=["food"], day_start=day_start)
+    hai_san = _make_place("hs1", "Hải sản Năm Đảnh", category="restaurant", tags=["food", "seafood"], day_start=day_start)
+    quan_chay = _make_place("ch1", "Nhà hàng Chay An Lạc", category="restaurant", tags=["food"], day_start=day_start)
+    beach = _make_place("b1", "Bãi biển Mỹ Khê", category="natural_feature", tags=["beach", "sea"], day_start=day_start)
+
+    out = filter_avoided([mi_quang, mi_ech, hai_san, quan_chay, beach], [], set(), dietary_constraints=["vegetarian"])
+    ids = {p.canonicalId for p in out}
+    assert ids == {"ch1", "b1"}
+
+
+def test_banaway_travel_excluded_and_my_khe_beach_resolves_highest_reviewed():
+    from app.domain.matcher import filter_avoided
+    from app.services.place_pool import _exact_place_name_match, _pick_same_cluster_match
+
+    day_start = datetime(2026, 12, 5, 8, 0, tzinfo=VN)
+    banaway = _make_place("bw1", "Nhà Xe Chuyên Đưa Đón Đi Bà Nà Banaway Travel", category="tourist_attraction", tags=["explore"], day_start=day_start)
+    low_beach = _make_place("b_low", "Biển Mỹ Khê", category="natural_feature", tags=["beach"], day_start=day_start).model_copy(
+        update={"location": Location(lat=16.055, lng=108.248), "rating": 3.0, "ratingCount": 3}
+    )
+    high_beach = _make_place("b_high", "Bãi biển Mỹ Khê", category="natural_feature", tags=["beach"], day_start=day_start).model_copy(
+        update={"location": Location(lat=16.056, lng=108.249), "rating": 4.7, "ratingCount": 4811}
+    )
+    filtered = filter_avoided([banaway, low_beach, high_beach], [], set())
+    assert all(p.canonicalId != "bw1" for p in filtered)
+
+    matches = [p for p in filtered if _exact_place_name_match(p.name, "biển Mỹ Khê", region="Đà Nẵng")]
+    picked = _pick_same_cluster_match(matches)
+    assert picked is not None
+    assert picked.canonicalId == "b_high"
+
+
+@pytest.mark.asyncio
+async def test_replan_set_mode_preserves_v1_pool_and_stops(monkeypatch):
+    from app.domain.replan import replan
+    from app.schemas import Plan, PlanStop, ReplanRequest, RouteLeg, Totals, TripPoint
+
+    day_start = datetime(2026, 12, 5, 8, 0, tzinfo=VN)
+    p1 = _make_place("goong:s1", "Cầu Rồng", category="tourist_attraction", tags=["explore"], day_start=day_start)
+    p2 = _make_place("goong:s2", "Bãi biển Mỹ Khê", category="natural_feature", tags=["beach"], day_start=day_start)
+    leg1 = RouteLeg(fromPlaceId="origin:dn", toPlaceId="goong:s1", mode="DRIVE", departureTime=day_start, distanceMeters=2000, durationSeconds=300, routeStatus="OK", source="goong")
+    leg2 = RouteLeg(fromPlaceId="goong:s1", toPlaceId="goong:s2", mode="DRIVE", departureTime=day_start + timedelta(hours=1), distanceMeters=2500, durationSeconds=360, routeStatus="OK", source="goong")
+    ret = RouteLeg(fromPlaceId="goong:s2", toPlaceId="origin:dn", mode="DRIVE", departureTime=day_start + timedelta(hours=2), distanceMeters=3000, durationSeconds=420, routeStatus="OK", source="goong")
+
+    prefs = Preferences(
+        origin="Đà Nẵng", region="Đà Nẵng", startAt=day_start, days=1, dayEndHour=21,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=5_000_000, travelers=2,
+    )
+    dna = ExperienceDNA(scenes=["Đà Nẵng"], mood=[], activityTags=["explore"], aestheticTags=[], unknowns=[], confidence=0.9, activities=[])
+    old_plan = Plan(
+        itineraryVersion=1, preferences=prefs, dna=dna, candidates=[p1, p2],
+        days=[{
+            "day": 1, "date": "2026-12-05",
+            "stops": [
+                PlanStop(place=p1, arriveAt=day_start + timedelta(minutes=10), departAt=day_start + timedelta(minutes=70), visitDurationMinutes=60, openAtArrival=True, openForFullVisit=True, locked=False, leg=leg1),
+                PlanStop(place=p2, arriveAt=day_start + timedelta(minutes=80), departAt=day_start + timedelta(minutes=140), visitDurationMinutes=60, openAtArrival=True, openForFullVisit=True, locked=False, leg=leg2),
+            ],
+            "returnLeg": ret,
+        }],
+        totals=Totals(travelMinutes=18, distanceKm=7.5, costVndRange=None, unknownPriceCount=2, costComplete=False),
+        warnings=[], explanations=[], changes=[], sources=[], dataStatus="live", generatedAt=day_start, feasibility="VERIFIED",
+        originPoint=TripPoint(id="origin:dn", name="Đà Nẵng", location=Location(lat=16.05, lng=108.2)),
+        destinationPoint=TripPoint(id="origin:dn", name="Đà Nẵng", location=Location(lat=16.05, lng=108.2)),
+    )
+
+    called: dict = {}
+
+    class FakePipeline:
+        settings = Settings(demo_provider=False, map_provider="goong")
+        place_pool = type("PP", (), {"places": type("PL", (), {"register_external": lambda *a: None})()})()
+
+        async def build_plan(self, new_prefs, new_dna, *, version=1, place_ids=None, preferred_ids=None, **kwargs):
+            called["place_ids"] = place_ids
+            called["preferred_ids"] = preferred_ids
+            called["travelMode"] = new_prefs.travelMode
+            return old_plan.model_copy(update={"itineraryVersion": version, "preferences": new_prefs})
+
+        async def generate(self, *args, **kwargs):
+            raise AssertionError("set_mode should reuse V1 pool via build_plan instead of full generate")
+
+    req = ReplanRequest(plan=old_plan, action="set_mode", travelMode="TWO_WHEELER")
+    fresh = await replan(req, FakePipeline())
+    assert called["travelMode"] == "TWO_WHEELER"
+    assert set(called["preferred_ids"]) == {"goong:s1", "goong:s2"}
+    assert fresh.itineraryVersion == 2
+
+
+def test_wishes_dna_without_video_respects_vegetarian_and_skip_meals():
+    from app.services.video_understanding import _fallback_dna_from_wishes
+
+    veg_dna = _fallback_dna_from_wishes("ẩm thực, tham quan", "Đà Nẵng", 21, dietary_constraints=["vegetarian"])
+    assert any("chay" in a.name.lower() for a in veg_dna.activities)
+
+    skip_dna = _fallback_dna_from_wishes("ăn uống, tham quan Đại Nội", "Huế", 21, dietary_constraints=["skip_all_meals"])
+    assert not any("ẩm thực" in a.name.lower() for a in skip_dna.activities)

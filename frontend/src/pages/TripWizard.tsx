@@ -269,7 +269,7 @@ export default function TripWizard() {
         : undefined
       const reply = await api.chat(text.trim(), draft, field, !!lastPlan, signal, history, planSummary)
       setDraft(reply.draft); setField(reply.nextField); setSuggestions(reply.suggestions)
-      if (!reply.readyToPlan) add('assistant', reply.reply)
+      if (!reply.readyToPlan && !(reply.replanAction && lastPlan)) add('assistant', reply.reply)
       if (reply.replanAction && lastPlan) {
         const action = reply.replanAction
         setBusyText('Đang kiểm tra lại tuyến đường và giờ mở cửa…')
@@ -344,7 +344,7 @@ export default function TripWizard() {
       startAt: { text: 'Bạn dự kiến khởi hành ngày nào?', chips: ['Ngày mai 07:00', 'Cuối tuần này 07:00'] },
       travelMode: { text: 'Bạn dự định di chuyển bằng phương tiện gì?', chips: ['Ô tô', 'Xe máy', 'Đi bộ'] },
       transport: { text: 'Bạn đi xe theo cách nào?', chips: Object.values(transportName) },
-      days: { text: 'Bạn dự định đi mấy ngày?', chips: ['1 ngày', '2 ngày', '3 ngày'] },
+      days: { text: 'Bạn dự định đi mấy ngày?', chips: ['1 ngày', '2 ngày', '3 ngày', '5 ngày', '7 ngày'] },
       budgetVnd: { text: 'Ngân sách dự kiến cho cả nhóm khoảng bao nhiêu?', chips: ['2 triệu', '5 triệu', '10 triệu'] },
       travelers: { text: 'Nhóm bạn đi mấy người?', chips: ['1 người', '2 người', '4 người'] },
     }
@@ -710,6 +710,6 @@ export default function TripWizard() {
     {modal === 'preferences'  && <Modal title="Điều kiện chuyến đi" onClose={() => setModal(null)}><Preferences value={draft} disabled={busy} onSave={savePreferences} /></Modal>}
     {modal === 'sources' && <Modal title="Nguồn dữ liệu" onClose={() => setModal(null)}><p>{status?.demo ? 'Đang ở chế độ MOCK. Video không được phân tích thật, các địa điểm, giá, giờ và tuyến là dữ liệu giả lập để thử nghiệm.' : 'Các khóa API được cấu hình ở backend. Trạng thái “đã cấu hình” chưa xác nhận billing, quota hay vùng phủ.'}</p>{statusError && <p role="alert">Chưa kết nối được backend.</p>}<ul className="providers">{status?.providers.map(p => <li key={p.provider}><strong>{p.provider}</strong><span>{p.status}</span><p>{p.message}</p></li>)}</ul><button className="text-button" onClick={() => void loadStatus()}><RefreshCw size={16} />Kiểm tra lại</button></Modal>}
     {modal === 'help' && <Modal title="Cùng lên kế hoạch" onClose={() => setModal(null)}><ol className="help-list"><li>Dán link YouTube công khai hoặc gửi video MP4, MOV hay WebM qua tệp hoặc link HTTPS trực tiếp. Tệp tối đa 50 MB và 3 giờ.</li><li>Trả lời lần lượt về nơi xuất phát, vùng đến, ngày giờ, phương tiện, phạm vi, ngân sách và số người. Có thể sửa tất cả trong Điều kiện chuyến đi.</li><li>Bấm Tạo lịch ở góc trên bên phải. Xem lịch theo giờ, bản đồ và nguồn dữ liệu.</li><li>Nhắn “đổi sang xe máy”, “đổi sang ô tô”, “tính lại lịch”, hoặc khóa/bỏ điểm ở lịch hiện tại.</li></ol><p>Chat đang dùng hướng dẫn theo từng trường và một số câu lệnh xác định. Mong muốn phức tạp, điểm bắt buộc và điểm tránh nên điền rõ ở phần điều kiện.</p><p>Trong chế độ mẫu, chỉ hỗ trợ TP.HCM → Vũng Tàu. Không có database; tải JSON nếu muốn giữ lịch trước khi đóng trang.</p></Modal>}
-    {modal === 'new' && <Modal title="Bắt đầu cuộc trò chuyện mới?" onClose={() => setModal(null)}><p>Nội dung hiện tại chỉ nằm trong phiên này. Tải lịch trình trước nếu bạn muốn giữ lại.</p><div className="dialog-actions">{lastPlan && <button onClick={downloadPlan}>Tải lịch hiện tại</button>}<button className="primary" onClick={() => { setDraft(emptyDraft()); setMessages(initialMessages()); setVersions([]); setViewVersion(null); setSlipOpened(false); setField('origin'); setSuggestions(['TP.HCM', 'Hà Nội', 'Đà Nẵng']); setVideo(null); setSourceLink(''); setPlannedVideo(null); setPlannedLink(''); setInput(''); setError(null); setModal(null); retryAction.current = null }}>Bắt đầu mới</button></div></Modal>}
+    {modal === 'new' && <Modal title="Bắt đầu cuộc trò chuyện mới?" onClose={() => setModal(null)}><p>Nội dung hiện tại chỉ nằm trong phiên này. Tải lịch trình trước nếu bạn muốn giữ lại.</p><div className="dialog-actions">{lastPlan && <button onClick={downloadPlan}>Tải lịch hiện tại</button>}<button className="primary" onClick={() => { setDraft(emptyDraft()); setMessages(initialMessages()); setVersions([]); setViewVersion(null); setSlipOpened(false); setMobileView('chat'); setField('origin'); setSuggestions(['TP.HCM', 'Hà Nội', 'Đà Nẵng']); setVideo(null); setSourceLink(''); setPlannedVideo(null); setPlannedLink(''); setInput(''); setError(null); setModal(null); retryAction.current = null }}>Bắt đầu mới</button></div></Modal>}
   </div>
 }

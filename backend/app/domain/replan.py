@@ -194,7 +194,7 @@ async def replan(request, pipeline):
         prefs = prefs.model_copy(update={"mustVisit": sorted(locks), "mustVisitTimings": timings})
     if len(prefs.mustVisit) > 8 or len(prefs.avoid) > 20:
         raise PlannerError("TOO_MANY_CONSTRAINTS", "Chuyến đi hỗ trợ tối đa 8 điểm bắt buộc và 20 điểm cần tránh.", 422)
-    preserve_actions = ("remove", "replace", "lock", "unlock")
+    preserve_actions = ("remove", "replace", "lock", "unlock", "set_mode")
     kept_stop_ids = [
         stop.place.canonicalId
         for day in old.days

@@ -342,7 +342,7 @@ def _detect_llm_extraction_gaps(request: ChatRequest, llm_draft: ChatDraft) -> l
         return missing
     if len(missing) >= 2:
         return missing
-    if "wishes" in missing and not llm_draft.wishes and not llm_draft.mustVisit and not llm_draft.avoid:
+    if "wishes" in missing and not llm_draft.wishes and not llm_draft.avoid:
         return missing
     return []
 
@@ -727,10 +727,17 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
     except Exception:
         return chat(request)
 
+    diet_norm = {plain(d) for d in (draft.dietaryConstraints or [])}
+    skip_or_veg = "skip_all_meals" in diet_norm or "vegetarian" in diet_norm
+    default_ready_suggs = (
+        ["Ưu tiên tham quan & cảnh đẹp", "Ưu tiên yên tĩnh, thiên nhiên"]
+        if skip_or_veg
+        else ["Ưu tiên yên tĩnh, cà phê và biển", "Ưu tiên ẩm thực địa phương"]
+    )
     return {
         "reply": f"{limit_prefix}{island_note}{llm_reply or 'Mình đã có đủ điều kiện chuyến đi. Gửi video hoặc bấm Tạo lịch ngay nhé.'}",
         "draft": draft.model_dump(),
         "nextField": None,
-        "suggestions": list(dict.fromkeys([*island_suggestion, *(llm_suggestions or ["Ưu tiên yên tĩnh, cà phê và biển", "Ưu tiên ẩm thực địa phương"])]))[:5],
+        "suggestions": list(dict.fromkeys([*island_suggestion, *(llm_suggestions or default_ready_suggs)]))[:5],
         "readyToPlan": True,
     }

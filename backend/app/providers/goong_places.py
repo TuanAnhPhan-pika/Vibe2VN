@@ -35,6 +35,7 @@ EXCLUDED_TYPES = {
     "dentist", "clinic", "school", "university", "convenience_store", "hardware_store",
     "car_repair", "car_wash", "car_dealer", "real_estate_agency", "accounting",
     "lawyer", "insurance_agency", "lodging", "hotel", "motel", "post_office",
+    "travel_agency", "bus_station", "transit_station", "car_rental", "moving_company", "taxi_stand",
     "route", "street_address", "intersection", "political", "locality", "sublocality",
     "administrative_area_level_1", "administrative_area_level_2", "administrative_area_level_3",
 }
@@ -43,6 +44,7 @@ EXCLUDED_NAME_TERMS = (
     "cua hang hoa", "shop hoa", "tiem hoa", "hoa tuoi", "dien hoa",
     "nha thuoc", "hieu thuoc", "phong nam duoc", "nam duoc", "dong y", "duoc pham", "phong kham", "nha khoa", "tram y te", "co so y te",
     "cay xang", "vat lieu xay dung", "sua xe", "rua xe", "cam do",
+    "nha xe", "xe dua don", "dua don", "cho thue xe", "thue xe", "lu hanh", "van tai", "tour operator", "dat ve", "cong ty du lich", "banaway",
     "tap hoa", "bach hoa", "cua hang tien loi", "cong ty", "tnhh", "doanh nghiep",
     "van phong", "chi nhanh", "nha nghi", "khach san", "homestay", "villa", "resort",
     "ngan hang", "benh vien", "phong kham", "truong hoc", "ubnd", "buu dien", "so giao thong",
@@ -205,7 +207,7 @@ async def goong_request(http, path: str, params: dict) -> dict:
         while idx < len(ordered):
             key = ordered[idx]
             if is_live:
-                wait = 0.35 - (time.monotonic() - _GOONG_KEY_LAST_AT.get(key, 0.0))
+                wait = 0.42 - (time.monotonic() - _GOONG_KEY_LAST_AT.get(key, 0.0))
                 if wait > 0:
                     await asyncio.sleep(wait)
                 _GOONG_KEY_LAST_AT[key] = time.monotonic()
@@ -378,18 +380,29 @@ class GoongPlacesProvider:
 
         queries: list[str] = []
         wishes_plain = plain(prefs.wishes)
-        skip_all_meals = "bo an" in wishes_plain or "khong an" in wishes_plain
+        diet_norm = {plain(d) for d in (prefs.dietaryConstraints or []) if d}
+        skip_all_meals = "skip_all_meals" in diet_norm or "bo an" in wishes_plain or "khong an" in wishes_plain
+        vegetarian = any(k in item for item in diet_norm for k in ("vegetarian", "vegan", "an chay", "chay"))
         for comp in compositional_search_queries(dna, limit=4):
             q = f"{comp} {prefs.region}"
             if q not in queries:
                 queries.append(q)
         if not skip_all_meals:
-            for meal_q in (
-                f"phở bún {prefs.region}",
-                f"quán ăn sáng {prefs.region}",
-                f"nhà hàng {prefs.region}",
-                f"quán ăn {prefs.region}",
-            ):
+            meal_queries = (
+                (
+                    f"nhà hàng chay {prefs.region}",
+                    f"quán ăn chay {prefs.region}",
+                    f"cơm chay {prefs.region}",
+                )
+                if vegetarian
+                else (
+                    f"phở bún {prefs.region}",
+                    f"quán ăn sáng {prefs.region}",
+                    f"nhà hàng {prefs.region}",
+                    f"quán ăn {prefs.region}",
+                )
+            )
+            for meal_q in meal_queries:
                 if meal_q not in queries:
                     queries.append(meal_q)
         explicit_nightlife = any(

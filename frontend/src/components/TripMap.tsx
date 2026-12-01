@@ -24,20 +24,27 @@ const authError = 'vibe-google-map-auth-error'
 let googleConfigured = false
 let googleAuthFailed = false
 let goongStyleCache: maplibregl.StyleSpecification | null | undefined
+let goongStylePromise: Promise<maplibregl.StyleSpecification | null> | null = null
 
 async function loadGoongStyle(): Promise<maplibregl.StyleSpecification | null> {
   if (goongStyleCache !== undefined) return goongStyleCache
-  try {
-    const res = await fetch(`${API_BASE}/api/map/goong-style`)
-    if (!res.ok) {
-      goongStyleCache = null
+  if (goongStylePromise) return goongStylePromise
+  goongStylePromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/map/goong-style`)
+      if (!res.ok) {
+        goongStyleCache = null
+        return null
+      }
+      goongStyleCache = await res.json() as maplibregl.StyleSpecification
+      return goongStyleCache
+    } catch {
       return null
+    } finally {
+      goongStylePromise = null
     }
-    goongStyleCache = await res.json() as maplibregl.StyleSpecification
-    return goongStyleCache
-  } catch {
-    return null
-  }
+  })()
+  return goongStylePromise
 }
 
 function stopActivities(plan: Plan, stop: Stop) {
@@ -315,6 +322,7 @@ function renderGoongVectorMap(
     zoom: 12,
     attributionControl: false,
   })
+  requestAnimationFrame(() => map.resize())
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
   const bounds = new maplibregl.LngLatBounds()
   for (const pin of model.pins) bounds.extend([pin.location.lng, pin.location.lat])

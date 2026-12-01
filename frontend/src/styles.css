@@ -2549,6 +2549,31 @@ h1, h2, h3, h4, .brand {
   .layla-discovery-grid {
     grid-template-columns: 1fr;
   }
+  .suggestions {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    max-width: 100%;
+  }
+  .suggestions button {
+    max-width: 100%;
+    white-space: normal;
+    text-align: left;
+  }
+  .layla-video-hero-card {
+    height: auto;
+    min-height: 260px;
+    padding: 18px;
+  }
+  .layla-video-hero-actions {
+    position: static;
+    width: 100%;
+    flex-wrap: wrap;
+    margin-top: 12px;
+  }
+  .layla-photo-card {
+    height: auto;
+    min-height: 260px;
+  }
 }
 
 

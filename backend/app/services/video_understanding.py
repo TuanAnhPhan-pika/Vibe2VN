@@ -28,8 +28,17 @@ from app.services.intent_parser import plain
 from app.services.video_frames import extract_local_frames, extract_scene, save_upload
 
 
-def _fallback_dna_from_wishes(wishes: str, region: str, day_end_hour: int) -> ExperienceDNA:
+def _fallback_dna_from_wishes(
+    wishes: str,
+    region: str,
+    day_end_hour: int,
+    *,
+    dietary_constraints: list[str] | None = None,
+) -> ExperienceDNA:
     norm = plain(wishes)
+    diet_norm = {plain(d) for d in (dietary_constraints or []) if d}
+    skip_all_meals = "skip_all_meals" in diet_norm
+    vegetarian = any(k in item for item in diet_norm for k in ("vegetarian", "vegan", "an chay", "chay"))
     activities: list[VideoActivity] = []
     t = 0.0
     def add_act(name: str, features: list[str], tags: list[str]):
@@ -41,9 +50,10 @@ def _fallback_dna_from_wishes(wishes: str, region: str, day_end_hour: int) -> Ex
         add_act(f"Thưởng thức cà phê tại {region or 'điểm đến'}", ["dining.cafe_dessert.coffee_drinking", "mood:relaxed", "purpose:relaxation"], ["cafe", "relax"])
     if any(k in norm for k in ("bien", "tam bien", "bai bien")):
         add_act(f"Ngắm biển và dạo biển {region or ''}".strip(), ["water_recreation.swimming.beach_visit", "view:sea_view", "setting:outdoor"], ["sea", "nature", "explore"])
-    if any(k in norm for k in ("an", "am thuc", "dac san", "hai san", "lau", "nuong")):
-        add_act(f"Thưởng thức ẩm thực địa phương tại {region or 'điểm đến'}", ["dining.main_meal.local_specialty", "purpose:food_discovery"], ["food", "local"])
-    if any(k in norm for k in ("choi", "tham quan", "kham pha", "checkin", "check in", "canh dep")):
+    if not skip_all_meals and any(k in norm for k in ("an", "am thuc", "dac san", "hai san", "lau", "nuong", "chay")):
+        food_label = f"Thưởng thức ẩm thực chay tại {region or 'điểm đến'}" if vegetarian else f"Thưởng thức ẩm thực địa phương tại {region or 'điểm đến'}"
+        add_act(food_label, ["dining.main_meal.local_specialty", "purpose:food_discovery"], ["food", "local"])
+    if any(k in norm for k in ("choi", "tham quan", "kham pha", "checkin", "check in", "canh dep", "chua", "lang")):
         add_act(f"Tham quan điểm nổi bật tại {region or 'điểm đến'}", ["nature_sightseeing.scenic_viewing.landmark_visit", "purpose:exploration"], ["explore", "aesthetic"])
     if day_end_hour >= 22 or any(k in norm for k in ("dem", "khuya", "bar", "pub", "lounge", "nhac song", "cho dem")):
         add_act(f"Khám phá không khí đêm tại {region or 'điểm đến'}", ["dining.beverage_social.night_chill", "time_context:night", "time_context:evening"], ["music", "explore", "relax"])
@@ -61,15 +71,33 @@ def _fallback_dna_from_wishes(wishes: str, region: str, day_end_hour: int) -> Ex
     )
 
 
-async def analyze_wishes_to_dna(wishes: str, region: str, day_end_hour: int, http) -> ExperienceDNA:
+WISHES_DNA_INSTRUCTIONS = (
+    "Bạn là chuyên gia phân tích ý định du lịch VIBE2VN. Người dùng KHÔNG tải video lên — hãy chuyển trực tiếp "
+    "yêu cầu văn bản thành JSON ExperienceDNA. TUYỆT ĐỐI KHÔNG nhắc từ 'video', 'khung hình' hay 'cảnh quay'. "
+    "Tuân thủ nghiêm ngặt ràng buộc ăn uống (nếu ăn chay thì chỉ gợi ý món chay/quán chay, cấm tuyệt đối thịt/hải sản/mì Quảng mặn; "
+    "nếu không xếp quán ăn thì KHÔNG sinh hoạt động ăn uống) và danh sách tránh."
+)
+
+
+async def analyze_wishes_to_dna(
+    wishes: str,
+    region: str,
+    day_end_hour: int,
+    http,
+    *,
+    dietary_constraints: list[str] | None = None,
+    avoid: list[str] | None = None,
+) -> ExperienceDNA:
     if isinstance(http, ProviderHTTP):
         schema = dna_schema()
         end_label = f"{day_end_hour - 24:02d}:00 sáng hôm sau" if day_end_hour >= 24 else f"{day_end_hour:02d}:00"
+        diet_line = f" Ràng buộc ăn uống: {', '.join(dietary_constraints)}." if dietary_constraints else ""
+        avoid_line = f" Cần tránh: {', '.join(avoid)}." if avoid else ""
         prompt = (
             f"Tạo danh sách trải nghiệm du lịch (ExperienceDNA) cho chuyến đi tới {region or 'điểm đến'} "
-            f"(hoạt động đến {end_label}) dựa trên yêu cầu của người dùng: {wishes}.\n"
-            "Hãy sinh 4-8 hoạt động cụ thể phù hợp điểm đến và khung giờ (nếu đi đêm muộn thì nhớ có hoạt động buổi tối/đêm như chợ đêm, acoustic bar, ăn khuya). "
-            "Tên mỗi hoạt động (name) nên ngắn gọn 2-4 từ tiếng Việt có dấu, sát cụm tìm được trên Google Maps (vd 'Đồi săn mây', 'Cocktail bar chill', 'Quán bida', 'Nông trại tham quan', 'Chợ đêm ăn vặt'). "
+            f"(hoạt động đến {end_label}) dựa trên yêu cầu của người dùng: {wishes}.{diet_line}{avoid_line}\n"
+            "Hãy sinh 4-8 hoạt động cụ thể phù hợp điểm đến và khung giờ (nếu đi đêm muộn thì nhớ có hoạt động buổi tối/đêm như chợ đêm, acoustic bar, ăn khuya — trừ khi nằm trong mục tránh). "
+            "Tên mỗi hoạt động (name) nên ngắn gọn 2-4 từ tiếng Việt có dấu, sát cụm tìm được trên Google Maps (vd 'Đồi săn mây', 'Nhà hàng chay', 'Nông trại tham quan', 'Chợ đêm ăn vặt'). "
             "Đánh đầy đủ tag '<category>.<subcategory>.<specific>' và facets ('mood:', 'view:', 'setting:', 'aesthetic:', 'time_context:')."
         )
         raw: str | None = None
@@ -80,12 +108,12 @@ async def analyze_wishes_to_dna(wishes: str, region: str, day_end_hour: int, htt
                 break
             if provider == "gemini" and getattr(http.settings, "gemini_api_key", ""):
                 try:
-                    raw = await request_gemini_json([{"text": prompt}], http, schema, VISION_INSTRUCTIONS, timeout=15)
+                    raw = await request_gemini_json([{"text": prompt}], http, schema, WISHES_DNA_INSTRUCTIONS, timeout=15)
                 except Exception:
                     raw = None
             elif provider == "groq" and getattr(http.settings, "groq_api_key", ""):
                 try:
-                    raw = await request_groq_json([{"text": prompt}], http, schema, VISION_INSTRUCTIONS, timeout=15, max_tokens=2000)
+                    raw = await request_groq_json([{"text": prompt}], http, schema, WISHES_DNA_INSTRUCTIONS, timeout=15, max_tokens=2000)
                 except Exception:
                     raw = None
         if raw:
@@ -93,12 +121,13 @@ async def analyze_wishes_to_dna(wishes: str, region: str, day_end_hour: int, htt
                 return parse_dna(raw, 600.0, clamp_tolerance=60.0)
             except Exception:
                 pass
-    return _fallback_dna_from_wishes(wishes, region, day_end_hour)
+    return _fallback_dna_from_wishes(wishes, region, day_end_hour, dietary_constraints=dietary_constraints)
 
 
 async def understand_video(
     upload, http, *, video_url: str | None = None, use_demo: bool = False,
     wishes: str = "", region: str = "", day_end_hour: int = 22,
+    dietary_constraints: list[str] | None = None, avoid: list[str] | None = None,
 ) -> tuple[ExperienceDNA, VideoSource]:
     """A. Convert a video to ExperienceDNA using frame extraction and Vision."""
     settings = http.settings
@@ -116,11 +145,11 @@ async def understand_video(
         if not use_demo and upload is None and url is None:
             effective_wishes = wishes.strip() or f"Tham quan các địa điểm lớn nổi bật, di tích lịch sử văn hóa và ẩm thực địa phương tại {region or 'điểm đến'}"
             status = "live" if wishes.strip() else "fixture"
-            return _fallback_dna_from_wishes(effective_wishes, region, day_end_hour), VideoSource(kind="wishes", status=status, provider="Yêu cầu chat")
+            return _fallback_dna_from_wishes(effective_wishes, region, day_end_hour, dietary_constraints=dietary_constraints), VideoSource(kind="wishes", status=status, provider="Yêu cầu chat")
         return demo_dna(), VideoSource(kind=kind, status="fixture", provider=platform)
     if upload is None and url is None:
         effective_wishes = wishes.strip() or f"Tham quan các địa điểm lớn nổi bật, di tích lịch sử văn hóa và ẩm thực địa phương tại {region or 'điểm đến'}"
-        dna = await analyze_wishes_to_dna(effective_wishes, region, day_end_hour, http)
+        dna = await analyze_wishes_to_dna(effective_wishes, region, day_end_hour, http, dietary_constraints=dietary_constraints, avoid=avoid)
         return dna, VideoSource(kind="wishes", status="live", provider="Yêu cầu chat")
     youtube_direct = settings.vision_provider == "gemini" and platform == "YouTube"
     if platform and not youtube_direct and not settings.video_connector_url:

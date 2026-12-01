@@ -104,6 +104,7 @@ class Pipeline:
             dna, video_source = await understand_video(  # A
                 upload, self.http, video_url=video_url, use_demo=prefs.useDemoVideo,
                 wishes=prefs.wishes, region=prefs.region, day_end_hour=prefs.dayEndHour,
+                dietary_constraints=prefs.dietaryConstraints, avoid=prefs.avoid,
             )
         plan = await self.build_plan(prefs, dna, version=version, changes=changes, trip=trip)
         plan.videoSource = video_source

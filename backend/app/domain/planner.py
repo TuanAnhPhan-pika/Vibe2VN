@@ -93,6 +93,16 @@ def _attraction_subkind(place: Place) -> str | None:
     return None
 
 
+def _canonical_place_slug(name: str) -> str:
+    return re.sub(r"^(?:bai tam|bai bien|bai|cong chua|cong|khu du lich)\s+", "", plain(name).strip()).strip()
+
+
+def _is_temple_cluster_place(place: Place) -> bool:
+    return is_temple_place(place) or bool(
+        re.search(r"\b(tuong quan the am|thap xa loi|linh ung|cong chua|tam bao)\b", plain(place.name))
+    )
+
+
 def _is_sunset_bar(place: Place) -> bool:
     return venue_kind(place) == "nightlife" and bool(re.search(r"\b(sunset|hoang hon)\b", plain(place.name)))
 
@@ -435,9 +445,17 @@ async def schedule(
                         ):
                             continue
                     bkey = brand_key(place.name)
+                    place_slug = _canonical_place_slug(place.name)
+                    place_temple = _is_temple_cluster_place(place)
                     if any(
                         plain(place.name) == plain(stop.place.name)
+                        or (place_slug and place_slug == _canonical_place_slug(stop.place.name))
                         or (len(bkey) >= 6 and bkey == brand_key(stop.place.name))
+                        or (
+                            place_temple and _is_temple_cluster_place(stop.place)
+                            and math.hypot(place.location.lat - stop.place.location.lat,
+                                           place.location.lng - stop.place.location.lng) < 0.008
+                        )
                         or (
                             kind is not None and kind == venue_kind(stop.place)
                             and math.hypot(place.location.lat - stop.place.location.lat,

@@ -8,7 +8,7 @@ QUESTIONS = {
     "origin": ("Bạn xuất phát từ đâu? (ví dụ: TP.HCM, Hà Nội, Đà Nẵng)", ["TP.HCM", "Hà Nội", "Đà Nẵng"]),
     "region": ("Bạn muốn đi đâu chơi? (ví dụ: Đà Lạt, Vũng Tàu, Phú Quốc)", ["Đà Lạt", "Vũng Tàu", "Phú Quốc"]),
     "startAt": ("Bạn dự kiến khởi hành ngày nào?", ["Ngày mai 07:00", "Cuối tuần này 07:00", "Bỏ qua"]),
-    "days": ("Chuyến đi mấy ngày?", ["1 ngày", "2 ngày", "3 ngày"]),
+    "days": ("Chuyến đi mấy ngày?", ["1 ngày", "2 ngày", "3 ngày", "5 ngày", "7 ngày"]),
     "travelMode": ("Bạn đi bằng phương tiện gì?", ["Ô tô", "Xe máy", "Bỏ qua"]),
     "budgetVnd": ("Ngân sách dự kiến cho cả đoàn khoảng bao nhiêu?", ["2 triệu", "5 triệu", "10 triệu", "Bỏ qua"]),
     "travelers": ("Đoàn mình có bao nhiêu người (có trẻ em hay người lớn tuổi không)?", ["2 người lớn", "4 người lớn", "Bỏ qua"]),
@@ -605,10 +605,17 @@ def chat(request):
     if draft.maxOneWayKm is None:
         draft.maxOneWayKm = 1500
     Preferences.model_validate({**draft.model_dump(), "tripEnd": draft.tripEnd or "destination"})
+    diet_norm = {plain(d) for d in (draft.dietaryConstraints or [])}
+    skip_or_veg = "skip_all_meals" in diet_norm or "vegetarian" in diet_norm
+    ready_suggestions = (
+        [*island_suggestion, "Ưu tiên tham quan & cảnh đẹp", "Ưu tiên yên tĩnh, thiên nhiên"]
+        if skip_or_veg
+        else [*island_suggestion, "Ưu tiên yên tĩnh, cà phê và biển", "Ưu tiên ẩm thực địa phương"]
+    )
     return {
         "reply": f"{island_note}Mình đã có đủ điều kiện chuyến đi. Gửi video rồi bấm Tạo lịch ngay bên dưới.",
         "draft": draft.model_dump(),
         "nextField": None,
-        "suggestions": [*island_suggestion, "Ưu tiên yên tĩnh, cà phê và biển", "Ưu tiên ẩm thực địa phương"],
+        "suggestions": ready_suggestions,
         "readyToPlan": True,
     }
