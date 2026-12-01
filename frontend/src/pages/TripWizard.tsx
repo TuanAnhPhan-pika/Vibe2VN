@@ -265,12 +265,17 @@ export default function TripWizard() {
     void run(async signal => {
       const history = messages.slice(-6).map(m => ({ role: m.role, text: m.text.slice(0, 300) }))
       const planSummary = lastPlan
-        ? `${lastPlan.preferences.origin} -> ${lastPlan.preferences.region}, ${lastPlan.preferences.days} ngày, điểm: ${lastPlan.days.flatMap(d => d.stops.map(s => s.place.name)).slice(0, 12).join(', ')}`.slice(0, 800)
+        ? `${lastPlan.preferences.origin} -> ${lastPlan.preferences.region}, ${lastPlan.preferences.days} ngày | ${lastPlan.days.map(d => `Ngày ${d.day}: ${d.stops.map(s => s.place.name).join(', ')}`).join(' | ')}`.slice(0, 1800)
         : undefined
       const reply = await api.chat(text.trim(), draft, field, !!lastPlan, signal, history, planSummary)
       setDraft(reply.draft); setField(reply.nextField); setSuggestions(reply.suggestions)
       if (!reply.readyToPlan) add('assistant', reply.reply)
-      if (reply.replanAction && lastPlan) acceptPlan(await api.replan(lastPlan, reply.replanAction, signal))
+      if (reply.replanAction && lastPlan) {
+        const action = reply.replanAction
+        setBusyText('Đang kiểm tra lại tuyến đường và giờ mở cửa…')
+        retryAction.current = () => replan(action)
+        acceptPlan(await api.replan(lastPlan, action, signal))
+      }
     }, 'Đang đọc mong muốn của bạn…', () => send(text, false))
   }
   function useSample() {

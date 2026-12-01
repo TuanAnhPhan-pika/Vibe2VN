@@ -805,3 +805,52 @@ async def test_ai_matching_prefers_gemini_when_chat_provider_is_gemini(monkeypat
     out = await ai_matching.semantic_match_places([spot], dna, prefs, _DummyHTTP(), set())
     assert calls == ["gemini"]
     assert out[0].aiMatchReason == "Di tích nổi tiếng"
+
+
+@pytest.mark.asyncio
+async def test_skip_breakfast_or_seafood_does_not_skip_all_meals():
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:dl", region="Đà Lạt", startAt=day_start, days=1, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=3_000_000, travelers=2, pace="balanced",
+        wishes="không ăn hải sản, bỏ ăn sáng",
+    )
+    lunch_spot = _make_place("rest_lunch", "Cơm Niêu Đà Lạt", category="restaurant", tags=["food"], duration=60, score=90, day_start=day_start)
+    view_spot = _make_place("sight_1", "Hồ Xuân Hương", category="tourist_attraction", tags=["explore"], duration=90, score=85, day_start=day_start)
+    dinner_spot = _make_place("rest_dinner", "Lẩu Gà Lá É", category="restaurant", tags=["food"], duration=75, score=88, day_start=day_start)
+    places = [view_spot, lunch_spot, dinner_spot]
+    matrix = _full_matrix(places, "origin:dl", "DRIVE", day_start, first_leg_seconds=600)
+    days, _, _, _ = await schedule(places, prefs, set(), "origin:dl", _StaticRoutes(), matrix)
+    scheduled_ids = {s.place.canonicalId for s in days[0].stops}
+    assert "rest_lunch" in scheduled_ids or "rest_dinner" in scheduled_ids
+
+
+@pytest.mark.asyncio
+async def test_overnight_day_end_allows_nightlife_past_midnight_and_blocks_lunch_only():
+    day_start = datetime(2026, 12, 1, 22, 30, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:dl", region="Đà Lạt", startAt=day_start, days=1, dayEndHour=25,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=3_000_000, travelers=2, pace="balanced",
+        wishes="bar chill đêm muộn",
+    )
+    overnight_window = [OpenWindow(
+        start=day_start.replace(hour=23, minute=0, second=0, microsecond=0),
+        end=day_start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=26),
+    )]
+    late_bar = _make_place(
+        "bar_midnight", "Midnight Cocktail Bar", category="bar", tags=["music"], duration=60, score=92,
+        day_start=day_start,
+    )
+    late_bar.openWindows = overnight_window
+    lunch_only = _make_place(
+        "lunch_midnight", "Cơm Trưa Văn Phòng 24h", category="restaurant", tags=["food"], duration=45, score=99,
+        day_start=day_start,
+    )
+    lunch_only.openWindows = overnight_window
+    lunch_only.mealRole = "lunch"
+    places = [late_bar, lunch_only]
+    matrix = _full_matrix(places, "origin:dl", "DRIVE", day_start, first_leg_seconds=3600)
+    days, _, _, _ = await schedule(places, prefs, set(), "origin:dl", _StaticRoutes(), matrix)
+    scheduled_ids = [s.place.canonicalId for s in days[0].stops]
+    assert "bar_midnight" in scheduled_ids
+    assert "lunch_midnight" not in scheduled_ids

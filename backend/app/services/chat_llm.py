@@ -6,8 +6,9 @@ from datetime import datetime
 
 from app.config import Settings
 from app.providers.http import ProviderHTTP
-from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy
+from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy, ordered_keys
 from app.schemas import ChatDraft, ChatRequest, MustVisitTiming, Preferences, Transport
+from app.services.gemini_vision import FALLBACK_GEMINI_MODELS
 from app.services.chat import (
     QUESTIONS,
     _extract_inline_must_visits,
@@ -211,36 +212,39 @@ async def _request_gemini_chat(prompt: str, settings: Settings) -> dict | None:
     keys = settings.gemini_api_keys
     if not keys:
         return None
-    model = settings.gemini_model or "gemini-2.5-flash-lite"
+    primary_model = settings.gemini_model or "gemini-3.5-flash-lite"
+    models = [primary_model, *(m for m in FALLBACK_GEMINI_MODELS if m != primary_model)]
     http = ProviderHTTP(settings)
     try:
-        for key in keys:
-            if is_cooled_down("gemini", key, scope=model):
-                continue
-            try:
-                raw = await http.request(
-                    "POST",
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                    headers={"x-goog-api-key": key},
-                    retry_rate_limited=False,
-                    timeout=8,
-                    json={
-                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                        "generationConfig": {
-                            "temperature": 0.2,
-                            "maxOutputTokens": 380,
-                            "responseMimeType": "application/json",
+        for model in models:
+            for key in ordered_keys("gemini", keys, scope=model):
+                if is_cooled_down("gemini", key, scope=model):
+                    continue
+                try:
+                    raw = await http.request(
+                        "POST",
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                        headers={"x-goog-api-key": key},
+                        retry_rate_limited=False,
+                        max_attempts=1,
+                        timeout=8,
+                        json={
+                            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                            "generationConfig": {
+                                "temperature": 0.2,
+                                "maxOutputTokens": 380,
+                                "responseMimeType": "application/json",
+                            },
                         },
-                    },
-                )
-                mark_healthy("gemini", key, scope=model)
-                candidates = raw.get("candidates") or []
-                text = (candidates[0].get("content", {}).get("parts") or [{}])[0].get("text") if candidates else None
-                if text:
-                    return json.loads(text)
-            except Exception:
-                mark_cooldown("gemini", key, 60.0, scope=model)
-                continue
+                    )
+                    mark_healthy("gemini", key, scope=model)
+                    candidates = raw.get("candidates") or []
+                    text = (candidates[0].get("content", {}).get("parts") or [{}])[0].get("text") if candidates else None
+                    if text:
+                        return json.loads(text)
+                except Exception:
+                    mark_cooldown("gemini", key, 60.0, scope=model)
+                    continue
     finally:
         await http.close()
     return None

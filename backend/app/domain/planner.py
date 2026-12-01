@@ -251,7 +251,7 @@ async def schedule(
         wants_park_wish = any(k in wishes_plain for k in ("cong vien", "park"))
         wants_multi_beach = any(k in wishes_plain for k in ("nhieu bai bien", "cac bai bien", "tam bien ca ngay"))
         wants_temple_tour = any(k in wishes_plain for k in ("hanh huong", "di nhieu chua", "tour chua"))
-        skip_all_meals = "bo an" in wishes_plain or "khong an" in wishes_plain
+        skip_all_meals = bool(re.search(r"\b(?:bo|khong)\s+(?:xep\s+)?(?:tat ca\s+)?(?:cac\s+)?(?:bua\s+an|an\s+uong|quan\s+an|nha\s+hang)\b", wishes_plain))
         skip_dinner = "bo an toi" in wishes_plain or "khong an toi" in wishes_plain
         max_markets = 2 if wants_market_wish else 1
         pace_base = {"relaxed": 6, "balanced": 7, "packed": 8}.get(prefs.pace, 7)
@@ -460,15 +460,16 @@ async def schedule(
                     for prev in stops
                 ):
                     continue
-                if _is_night_only_place(place) and arrival.hour < 18:
+                eff_arr_hour = arrival.hour + 24 if arrival.hour < 5 else arrival.hour
+                if _is_night_only_place(place) and eff_arr_hour < 18:
                     continue
-                if not required and _is_lunch_only_place(place) and arrival.hour >= 17:
+                if not required and _is_lunch_only_place(place) and eff_arr_hour >= 17:
                     continue
                 if not required and place.dataStatus != "fixture" and venue_kind(place) == "nightlife":
                     bar_min_hour = 16 if _is_sunset_bar(place) else 18
-                    if arrival.hour < bar_min_hour:
+                    if eff_arr_hour < bar_min_hour:
                         continue
-                if not required and place.preferredTimeSlot == "early_morning" and arrival.hour > 10:
+                if not required and place.preferredTimeSlot == "early_morning" and eff_arr_hour > 10:
                     continue
                 if not required and place.dataStatus != "fixture" and len(sessions) < 3:
                     arr_h = arrival.hour + arrival.minute / 60.0
@@ -511,9 +512,9 @@ async def schedule(
                     re.search(r"\b(ve dem|ban dem|buoi toi|len den)\b", plain(" ".join(place.reasons)))
                 )
                 if matched_night and prefs.dayEndHour >= 20:
-                    if arrival.hour < 17:
+                    if eff_arr_hour < 17:
                         time_adj -= 35.0
-                    elif arrival.hour >= 18:
+                    elif eff_arr_hour >= 18:
                         time_adj += 15.0
                 utility = place.score + coverage_bonus + time_adj - repeat_penalty - inbound_minutes * 0.15 - detour_minutes * 0.15 - 30 * overrun / prefs.budgetVnd
                 # Try the earliest-closing required stop first, then compare optional stops by utility.

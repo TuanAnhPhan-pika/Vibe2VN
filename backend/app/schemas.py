@@ -537,7 +537,7 @@ class ChatRequest(Schema):
     field: str | None = Field(default=None, max_length=120)
     hasPlan: bool = False
     history: list[ChatTurn] = Field(default_factory=list, max_length=10)
-    planSummary: str | None = Field(default=None, max_length=1000)
+    planSummary: str | None = Field(default=None, max_length=2000)
 
     @field_validator("field")
     @classmethod
