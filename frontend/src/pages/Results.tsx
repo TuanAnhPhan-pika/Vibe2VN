@@ -459,6 +459,7 @@ export function Results({
     plan.videoSource?.kind === 'upload' ||
     plan.videoSource?.kind === 'direct_url' ||
     plan.videoSource?.kind === 'youtube' ||
+    plan.videoSource?.kind === 'social_oembed' ||
     plan.videoSource?.kind === 'connector'
 
   const handleStopReached = async (stopNumber: number) => {
@@ -711,7 +712,7 @@ export function Results({
                           </span>
                         </div>
                         <p className="stop-address"><MapPin size={13} />{placeAddress(stop.place) || plan.preferences.region}</p>
-                        <p className="stop-activity-hint">{activityLine}</p>
+                        {hasRealVideo && <p className="stop-activity-hint">{activityLine}</p>}
                         {(stop.matchedActivityIndex != null || isNightMatched || chips.length > 0) && <div className="stop-badges">
                           {stop.matchedActivityIndex != null && (
                             <span className="stop-badge matched">
