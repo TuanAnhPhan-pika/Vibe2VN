@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Compass, FileVideo, X } from 'lucide-react'
 import type { Draft, Mode, MustVisitTiming, PaceMode, TripEnd } from '../types'
 import { formatEndHour } from '../state'
@@ -42,10 +43,26 @@ type Props = {
 }
 
 export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, videoLabel, onSubmit }: Props) {
-  const hasChips =
-    draft.mustVisit.length > 0 ||
-    (draft.dietaryConstraints?.length ?? 0) > 0 ||
-    draft.avoid.length > 0
+  const [avoidInput, setAvoidInput] = useState('')
+  const [mustInput, setMustInput] = useState('')
+
+  function commitTags(
+    raw: string,
+    existing: string[],
+    maxLen: number,
+    apply: (nextList: string[]) => void,
+  ) {
+    const tokens = raw.split(/[,;\n]/).map(s => s.trim()).filter(Boolean)
+    if (!tokens.length) return
+    const next = [...existing]
+    for (const tok of tokens) {
+      if (next.length >= maxLen) break
+      if (!next.some(item => item.toLowerCase() === tok.toLowerCase())) {
+        next.push(tok)
+      }
+    }
+    if (next.length !== existing.length) apply(next)
+  }
 
   return (
     <section className="trip-confirm-slip" aria-label="Phiếu thông tin chuyến đi">
@@ -90,7 +107,7 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
         </label>
 
         <label className="trip-slip-field">
-          <span>Chơi tới</span>
+          <span>Giới hạn giờ chơi trong ngày</span>
           <select
             disabled={busy}
             value={draft.dayEndHour}
@@ -206,11 +223,65 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
         />
       </label>
 
-      {hasChips && (
-        <div className="trip-slip-chips">
+      <div className="trip-slip-tag-field">
+        <span>Tránh</span>
+        <div className="trip-slip-tag-box">
+          {draft.avoid.map(item => (
+            <span key={`avoid-${item}`} className="trip-slip-chip avoid">
+              {item}
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={`Bỏ tránh ${item}`}
+                onClick={() => onChange(prev => ({
+                  ...prev,
+                  avoid: prev.avoid.filter(x => x !== item),
+                }))}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+          <input
+            type="text"
+            className="trip-slip-tag-input"
+            disabled={busy || draft.avoid.length >= 20}
+            value={avoidInput}
+            placeholder={draft.avoid.length >= 20 ? 'Đã tối đa 20 mục' : '+ Thêm mục tránh (Enter)'}
+            onChange={e => {
+              const val = e.target.value
+              if (val.includes(',') || val.includes(';')) {
+                commitTags(val, draft.avoid, 20, next => onChange(prev => ({ ...prev, avoid: next })))
+                setAvoidInput('')
+              } else {
+                setAvoidInput(val)
+              }
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                commitTags(avoidInput, draft.avoid, 20, next => onChange(prev => ({ ...prev, avoid: next })))
+                setAvoidInput('')
+              } else if (e.key === 'Backspace' && !avoidInput && draft.avoid.length > 0) {
+                onChange(prev => ({ ...prev, avoid: prev.avoid.slice(0, -1) }))
+              }
+            }}
+            onBlur={() => {
+              if (avoidInput.trim()) {
+                commitTags(avoidInput, draft.avoid, 20, next => onChange(prev => ({ ...prev, avoid: next })))
+                setAvoidInput('')
+              }
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="trip-slip-tag-field">
+        <span>Bắt buộc</span>
+        <div className="trip-slip-tag-box">
           {draft.mustVisit.map(item => (
             <span key={`must-${item}`} className="trip-slip-chip must">
-              Bắt buộc: {item}{formatMustTiming(draft.mustVisitTimings?.[item])}
+              {item}{formatMustTiming(draft.mustVisitTimings?.[item])}
               <button
                 type="button"
                 disabled={busy}
@@ -229,6 +300,47 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
               </button>
             </span>
           ))}
+          <input
+            type="text"
+            className="trip-slip-tag-input"
+            disabled={busy || draft.mustVisit.length >= 8}
+            value={mustInput}
+            placeholder={draft.mustVisit.length >= 8 ? 'Đã tối đa 8 điểm' : '+ Thêm điểm bắt buộc (Enter)'}
+            onChange={e => {
+              const val = e.target.value
+              if (val.includes(',') || val.includes(';')) {
+                commitTags(val, draft.mustVisit, 8, next => onChange(prev => ({ ...prev, mustVisit: next })))
+                setMustInput('')
+              } else {
+                setMustInput(val)
+              }
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                commitTags(mustInput, draft.mustVisit, 8, next => onChange(prev => ({ ...prev, mustVisit: next })))
+                setMustInput('')
+              } else if (e.key === 'Backspace' && !mustInput && draft.mustVisit.length > 0) {
+                const last = draft.mustVisit[draft.mustVisit.length - 1]
+                onChange(prev => {
+                  const nextTimings = { ...(prev.mustVisitTimings ?? {}) }
+                  delete nextTimings[last]
+                  return { ...prev, mustVisit: prev.mustVisit.slice(0, -1), mustVisitTimings: nextTimings }
+                })
+              }
+            }}
+            onBlur={() => {
+              if (mustInput.trim()) {
+                commitTags(mustInput, draft.mustVisit, 8, next => onChange(prev => ({ ...prev, mustVisit: next })))
+                setMustInput('')
+              }
+            }}
+          />
+        </div>
+      </div>
+
+      {(draft.dietaryConstraints?.length ?? 0) > 0 && (
+        <div className="trip-slip-chips">
           {(draft.dietaryConstraints ?? []).map(tag => (
             <span key={`diet-${tag}`} className="trip-slip-chip diet">
               {DIETARY_LABELS[tag] ?? tag}
@@ -239,22 +351,6 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
                 onClick={() => onChange(prev => ({
                   ...prev,
                   dietaryConstraints: (prev.dietaryConstraints ?? []).filter(x => x !== tag),
-                }))}
-              >
-                <X size={11} />
-              </button>
-            </span>
-          ))}
-          {draft.avoid.map(item => (
-            <span key={`avoid-${item}`} className="trip-slip-chip avoid">
-              Tránh: {item}
-              <button
-                type="button"
-                disabled={busy}
-                aria-label={`Bỏ tránh ${item}`}
-                onClick={() => onChange(prev => ({
-                  ...prev,
-                  avoid: prev.avoid.filter(x => x !== item),
                 }))}
               >
                 <X size={11} />

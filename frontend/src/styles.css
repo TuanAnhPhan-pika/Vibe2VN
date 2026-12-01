@@ -3748,8 +3748,65 @@ body {
   box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.15);
 }
 
+.trip-slip-field input[type="datetime-local"] {
+  font-size: 12px;
+  letter-spacing: -0.02em;
+  padding: 4px 5px;
+}
+
 .trip-slip-wishes {
   grid-column: 1 / -1;
+}
+
+.trip-slip-tag-field {
+  display: grid;
+  gap: 3px;
+}
+
+.trip-slip-tag-field > span {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.trip-slip-tag-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  background: #f8fafc;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 4px 6px;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.trip-slip-tag-box:hover {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+.trip-slip-tag-box:focus-within {
+  background: #ffffff;
+  border-color: #0f766e;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.15);
+}
+
+.trip-slip-tag-input {
+  flex: 1 1 130px;
+  min-width: 100px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: #0f172a;
+  padding: 2px 4px;
+  outline: none;
+}
+
+.trip-slip-tag-input::placeholder {
+  color: #94a3b8;
 }
 
 .trip-slip-chips {
