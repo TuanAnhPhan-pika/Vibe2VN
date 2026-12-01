@@ -731,3 +731,36 @@ async def test_short_origin_edit_never_returns_out_of_scope(monkeypatch):
     res = await chat_llm.chat_with_llm(req, Settings(demo_provider=False, chat_provider="gemini"), client_ip="test-ip")
     assert res["reply"] != chat_llm.OUT_OF_SCOPE_REPLY
     assert "hà nội" in (res["draft"].get("origin") or "").lower()
+
+
+def test_resolve_locked_accepts_canonical_id_and_same_cluster_duplicates():
+    from app.services.place_pool import resolve_locked
+
+    day_start = datetime(2026, 12, 1, 8, 0, tzinfo=VN)
+    p1 = _make_place("goong:mk1", "Bãi biển Mỹ Khê", category="beach", tags=["beach"], day_start=day_start)
+    p2 = _make_place("goong:mk2", "Bãi biển Mỹ Khê", category="beach", tags=["beach"], day_start=day_start)
+    p2.location = Location(lat=p1.location.lat + 0.004, lng=p1.location.lng + 0.004)
+    p2.ratingCount = 999
+
+    assert resolve_locked(["goong:mk1"], [p1, p2], region="Đà Nẵng") == {"goong:mk1"}
+    assert resolve_locked(["Bãi biển Mỹ Khê"], [p1, p2], region="Đà Nẵng") == {"goong:mk2"}
+
+
+@pytest.mark.asyncio
+async def test_lunch_only_place_never_scheduled_in_evening():
+    day_start = datetime(2026, 12, 1, 15, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="origin:sp", region="Sa Pa", startAt=day_start, days=1, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="origin", budgetVnd=3_000_000, travelers=2, pace="balanced",
+        wishes="tham quan, ẩm thực",
+    )
+    lunch_spot = _make_place("l_only", "Quán Ăn Trưa Cầu Mây", category="restaurant", tags=["food"], duration=60, score=95, day_start=day_start)
+    view_spot = _make_place("v1", "Biển Mây Ô Quý Hồ", category="tourist_attraction", tags=["explore"], duration=90, score=85, day_start=day_start)
+    square = _make_place("v2", "Quảng Trường Trung Tâm Thị Xã Sa Pa", category="tourist_attraction", tags=["explore"], duration=90, score=84, day_start=day_start)
+    dinner_spot = _make_place("din_ok", "Nhà Hàng Thắng Cố A Quỳnh", category="restaurant", tags=["food"], duration=75, score=75, day_start=day_start)
+    places = [lunch_spot, view_spot, square, dinner_spot]
+    matrix = _full_matrix(places, "origin:sp", "DRIVE", day_start, first_leg_seconds=600)
+    days, _, _, _ = await schedule(places, prefs, set(), "origin:sp", _StaticRoutes(), matrix)
+    evening_ids = [s.place.canonicalId for s in days[0].stops if s.arriveAt.hour >= 17]
+    assert "l_only" not in evening_ids, [(s.place.name, s.arriveAt.strftime("%H:%M")) for s in days[0].stops]
+    assert "din_ok" in evening_ids

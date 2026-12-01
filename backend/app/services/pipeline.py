@@ -159,7 +159,6 @@ class Pipeline:
             warnings.extend(closure_warnings)
             selected, budget_warnings = budget_candidates(selected, prefs, locked)
             warnings.extend(budget_warnings)
-            await tag_places_with_ai(selected, prefs.region, self.http, max_places=shortlist_cap)
             selected = rank(selected, dna, prefs, intent.soft_tags)
         selected = await semantic_match_places(selected, dna, prefs, self.http, locked)
         has_rated_live = any(p.dataStatus != "fixture" and p.rating is not None for p in selected)

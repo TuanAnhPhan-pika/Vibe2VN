@@ -121,6 +121,20 @@ def _exact_place_name_match(candidate_name: str, requested_name: str, region: st
     return plain(cand) == plain(req) or (bool(req_with_region) and plain(cand) == plain(req_with_region))
 
 
+def _pick_same_cluster_match(matches):
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        lats = [p.location.lat for p in matches]
+        lngs = [p.location.lng for p in matches]
+        if max(lats) - min(lats) <= 0.05 and max(lngs) - min(lngs) <= 0.05:
+            return max(
+                matches,
+                key=lambda p: (bool(p.openWindows), p.rating is not None, p.ratingCount or 0, ":gmap_" in p.canonicalId),
+            )
+    return None
+
+
 def resolve_locked(names, candidates, *, region: str = ""):
     locked = set()
     for name in names:
@@ -128,9 +142,10 @@ def resolve_locked(names, candidates, *, region: str = ""):
             p for p in candidates
             if p.canonicalId == name or _exact_place_name_match(p.name, name, region=region)
         ]
-        if len(matches) != 1:
+        picked = _pick_same_cluster_match(matches)
+        if picked is None:
             raise PlannerError("UNRESOLVED_MUST_VISIT", f"Cần xác nhận chính xác điểm bắt buộc “{name}”. Chọn ID từ danh sách địa điểm, không tự suy đoán.", details=[{"name": name, "choices": [{"id": p.canonicalId, "name": p.name, "address": p.address} for p in candidates if plain(name) in plain(p.name)]}])
-        locked.add(matches[0].canonicalId)
+        locked.add(picked.canonicalId)
     return locked
 
 
@@ -279,8 +294,9 @@ class PlaceDataPool:
         for name in intent.must_visit:
             if name.startswith("viator:") and self.settings.map_provider == "geoapify":
                 continue  # Resolved from the verified package for this video group.
-            if name.startswith(("google:", "geoapify:", "goong:")):
-                validate_place_id(name, self.settings)
+            if name.startswith(("google:", "geoapify:", "goong:", "serpapi:")):
+                if not name.startswith("serpapi:"):
+                    validate_place_id(name, self.settings)
                 place = await self.places.details(name, prefs)
                 if place:
                     by_id[place.canonicalId] = place
@@ -312,7 +328,8 @@ class PlaceDataPool:
                     if near:
                         choices = near
                 exact = [p for p in choices if _exact_place_name_match(p.name, name, region=prefs.region)]
-                if len(exact) != 1:
+                picked = _pick_same_cluster_match(exact)
+                if picked is None:
                     req_acc = _norm_accent(name)
                     ordered_choices = sorted(
                         choices,
@@ -325,7 +342,7 @@ class PlaceDataPool:
                         "name": name,
                         "choices": [{"id": p.canonicalId, "name": p.name, "address": p.address} for p in ordered_choices],
                     }])
-                by_id[exact[0].canonicalId] = exact[0]
+                by_id[picked.canonicalId] = picked
         if not by_id:
             provider_error = next((result for result in results if isinstance(result, PlannerError)), None)
             if provider_error and all(isinstance(result, Exception) for result in results):

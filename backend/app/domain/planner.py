@@ -106,6 +106,17 @@ def _is_night_only_place(place: Place) -> bool:
     return bool(re.search(r"\b(cho dem|night market|pho dem|cho am phu)\b", text))
 
 
+def _is_lunch_only_place(place: Place) -> bool:
+    if place.dataStatus == "fixture":
+        return False
+    if getattr(place, "mealRole", None) == "lunch":
+        return True
+    name_plain = plain(place.name)
+    if re.search(r"\b(toi|dem|dinner|24h)\b", name_plain):
+        return False
+    return bool(re.search(r"\b(an trua|com trua|bua trua|lunch)\b", name_plain))
+
+
 def _has_meal_in_window(stops: list[PlanStop], start_h: float, end_h: float) -> bool:
     for stop in stops:
         if venue_kind(stop.place) in {"restaurant", "seafood"}:
@@ -152,8 +163,11 @@ def _time_context_adjustment(place: Place, arrival, stops: list[PlanStop], wishe
     if kind in {"restaurant", "seafood"}:
         meal_role = getattr(place, "mealRole", None)
         is_breakfast = _is_breakfast_venue(place)
+        is_lunch_only = _is_lunch_only_place(place)
         if effective_hour < 10.75 and not is_breakfast:
             score -= 18.0
+        if is_lunch_only and effective_hour >= 17.0:
+            score -= 30.0
         for prev in stops:
             if venue_kind(prev.place) in {"restaurant", "seafood"}:
                 gap_hours = abs((arrival - prev.arriveAt).total_seconds()) / 3600.0
@@ -168,9 +182,9 @@ def _time_context_adjustment(place: Place, arrival, stops: list[PlanStop], wishe
                 score += 75.0
             elif 10.75 <= effective_hour <= 13.5 and not skip_lunch and not _has_meal_in_window(stops, 10.5, 13.75):
                 score += 75.0
-            elif 17.75 <= effective_hour <= 20.25 and meal_role != "breakfast" and not skip_dinner and not _has_meal_in_window(stops, 17.5, 20.5):
+            elif 17.75 <= effective_hour <= 20.25 and meal_role != "breakfast" and not is_lunch_only and not skip_dinner and not _has_meal_in_window(stops, 17.5, 20.5):
                 score += 75.0
-            elif 11.25 <= effective_hour <= 13.5 or 17.5 <= effective_hour <= 20.5 or effective_hour >= 21.5:
+            elif 11.25 <= effective_hour <= 13.5 or ((17.5 <= effective_hour <= 20.5 or effective_hour >= 21.5) and not is_lunch_only):
                 score += 6.0
     elif kind in {"shopping", "market"} and (
         (11.0 <= effective_hour <= 13.25 and not _has_meal_in_window(stops, 10.5, 13.75))
@@ -288,7 +302,9 @@ async def schedule(
             has_remaining_meal = any(venue_kind(p) in {"restaurant", "seafood"} for p in remaining.values())
             has_dinner_today = _has_meal_in_window(stops, 17.0, 21.5)
             has_remaining_dinner = any(
-                venue_kind(p) in {"restaurant", "seafood"} and getattr(p, "mealRole", None) not in {"breakfast", "none"}
+                venue_kind(p) in {"restaurant", "seafood"}
+                and getattr(p, "mealRole", None) not in {"breakfast", "lunch", "none"}
+                and not _is_lunch_only_place(p)
                 for p in remaining.values()
             )
             has_nightlife_today = any(
@@ -350,7 +366,8 @@ async def schedule(
                             continue
                         if not need_forced_meal and need_forced_dinner and (
                             kind not in {"restaurant", "seafood"}
-                            or getattr(place, "mealRole", None) in {"breakfast", "none"}
+                            or getattr(place, "mealRole", None) in {"breakfast", "lunch", "none"}
+                            or _is_lunch_only_place(place)
                         ):
                             continue
                         if not need_forced_meal and not need_forced_dinner and need_forced_nightlife and not (
@@ -444,6 +461,8 @@ async def schedule(
                 ):
                     continue
                 if _is_night_only_place(place) and arrival.hour < 18:
+                    continue
+                if not required and _is_lunch_only_place(place) and arrival.hour >= 17:
                     continue
                 if not required and place.dataStatus != "fixture" and venue_kind(place) == "nightlife":
                     bar_min_hour = 16 if _is_sunset_bar(place) else 18

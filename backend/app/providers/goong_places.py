@@ -173,9 +173,11 @@ _GEOCODE_CACHE: dict[tuple[str, str], dict] = {}
 _AUTOCOMPLETE_CACHE: dict[tuple[str, str, str], dict] = {}
 _DETAIL_CACHE: dict[tuple[str, str], dict] = {}
 _LOCATION_CACHE: dict[tuple[str, str], Location] = {}
+_GOONG_KEY_LAST_AT: dict[str, float] = {}
 
 
 async def goong_request(http, path: str, params: dict) -> dict:
+    import time
     keys = getattr(http.settings, "goong_api_keys", None) or (
         [k] if (k := getattr(http.settings, "goong_api_key", "")) else []
     )
@@ -196,6 +198,11 @@ async def goong_request(http, path: str, params: dict) -> dict:
         idx = 0
         while idx < len(ordered):
             key = ordered[idx]
+            if is_live:
+                wait = 0.24 - (time.monotonic() - _GOONG_KEY_LAST_AT.get(key, 0.0))
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                _GOONG_KEY_LAST_AT[key] = time.monotonic()
             try:
                 res = await http.request(
                     "GET", API + path, retry_rate_limited=False, params={**params, "api_key": key},
@@ -450,7 +457,7 @@ class GoongPlacesProvider:
             if bucket:
                 per_query.append(bucket)
 
-        max_candidates = min(36, max(24, prefs.days * 14))
+        max_candidates = min(30, max(22, prefs.days * 12))
         candidate_ids: list[str] = []
         max_len = max((len(b) for b in per_query), default=0)
         for idx in range(max_len):

@@ -195,7 +195,7 @@ async def semantic_match_places(
             "activityWeight(1=nhỏ/vừa,2=lớn~2-3h,3=nửa ngày 4h), "
             "visitDurationMinutes(tượng đài/cầu/check-in 20-30; cafe 45; quán ăn 60-75; bảo tàng/chùa/di tích lớn 90-120; khu du lịch/đảo/công viên giải trí 180-240), "
             "venueKind(restaurant=quán ăn chính|cafe|attraction|park|market|shopping=cửa hàng đặc sản/quà|nightlife=bar/pub/club|beach), "
-            "mealRole(breakfast=phở/bún/bánh mì/điểm tâm|lunch|dinner|all_meals|snack=ăn vặt/chợ đêm|none=bar/cafe/tham quan/công viên/shop quà), "
+            "mealRole(all_meals=MẶC ĐỊNH cho hầu hết nhà hàng/quán ăn dùng được cả trưa & tối; breakfast=chỉ quán ăn sáng phở/bún/bánh mì/điểm tâm; lunch=CHỈ khi tên hoặc ngữ cảnh rõ ràng chỉ bán trưa như cơm trưa/ăn trưa; dinner=CHỈ quán chuyên tối/ăn đêm/lẩu nướng tối; snack=ăn vặt/chợ đêm; none=bar/cafe/tham quan/công viên/shop quà), "
             "touristRelevant(bool: false nếu không đáng ghé du lịch hoặc là điểm con trùng bên trong điểm lớn khác trong danh sách), "
             "reason(<=12 từ tiếng Việt)}]}."
         )

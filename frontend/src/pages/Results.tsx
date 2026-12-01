@@ -324,9 +324,6 @@ function suggestedActivityText(
       ? 'Gợi ý hoạt động: Cà phê chill buổi tối & thư giãn'
       : 'Gợi ý hoạt động: Thưởng thức cà phê chiều, thư giãn & check-in'
   }
-  if (/bar|pub|club|nightlife|lounge|cocktail/.test(combined)) {
-    return 'Gợi ý hoạt động: Chill bar đêm, đồ uống & âm nhạc'
-  }
   if (/food|restaurant|dining|street|market|eatery/.test(combined)) {
     return periodKey === 'evening' || periodKey === 'night'
       ? 'Gợi ý hoạt động: Ăn tối, dạo chợ đêm & thưởng thức ẩm thực địa phương'
