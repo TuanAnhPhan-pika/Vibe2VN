@@ -247,7 +247,7 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
             className="trip-slip-tag-input"
             disabled={busy || draft.avoid.length >= 20}
             value={avoidInput}
-            placeholder={draft.avoid.length >= 20 ? 'Đã tối đa 20 mục' : '+ Thêm mục tránh (Enter)'}
+            placeholder={draft.avoid.length >= 20 ? 'Đã tối đa 20 mục' : '+ Thêm mục tránh'}
             onChange={e => {
               const val = e.target.value
               if (val.includes(',') || val.includes(';')) {
@@ -305,7 +305,7 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
             className="trip-slip-tag-input"
             disabled={busy || draft.mustVisit.length >= 8}
             value={mustInput}
-            placeholder={draft.mustVisit.length >= 8 ? 'Đã tối đa 8 điểm' : '+ Thêm điểm bắt buộc (Enter)'}
+            placeholder={draft.mustVisit.length >= 8 ? 'Đã tối đa 8 điểm' : '+ Thêm điểm bắt buộc'}
             onChange={e => {
               const val = e.target.value
               if (val.includes(',') || val.includes(';')) {
