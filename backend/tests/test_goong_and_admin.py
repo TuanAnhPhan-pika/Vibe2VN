@@ -118,7 +118,8 @@ async def test_goong_places_and_routes_build_motorcycle_leg():
     assert quoted.geometry and len(quoted.geometry[0]) >= 2
 
     walk_leg = await routes.quote(origin.canonicalId, found_places[0].canonicalId, "WALK", prefs.startAt)
-    assert walk_leg.routeStatus == "NO_ROUTE"
+    assert walk_leg.routeStatus == "OK"
+    assert walk_leg.durationSeconds == 924.0
 
 
 def test_admin_config_endpoint_returns_flags_without_secret_values(monkeypatch, tmp_path):

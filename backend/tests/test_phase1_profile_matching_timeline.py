@@ -1531,3 +1531,55 @@ def test_beach_slug_dedup_and_explicit_day_end_hour_21():
         message="Đi Đà Nẵng ngày 05/12/2026 từ 8h đến 21h",
     )
     assert draft.dayEndHour == 21
+
+
+def test_goong_walk_mode_scales_to_4_5_kmh_and_rejects_over_15km():
+    from app.providers.goong_routes import route_leg
+
+    depart = datetime(2026, 12, 9, 14, 0, tzinfo=VN)
+    short_leg = route_leg("o1", "p1", "WALK", depart, {"status": "OK", "distance": {"value": 900}, "duration": {"value": 180}})
+    assert short_leg.routeStatus == "OK"
+    assert short_leg.distanceMeters == 900
+    # 900 m at 4.5 km/h (1.25 m/s) = 720 s
+    assert short_leg.durationSeconds == 720.0
+
+    long_leg = route_leg("o1", "p2", "WALK", depart, {"status": "OK", "distance": {"value": 25_000}, "duration": {"value": 1800}})
+    assert long_leg.routeStatus == "NO_ROUTE"
+
+
+def test_merge_patch_sets_trip_end_origin_for_ve_trong_ngay():
+    from app.services.chat_llm import _merge_patch
+
+    draft = _merge_patch(
+        ChatDraft(),
+        {"origin": "TP.HCM", "region": "Vũng Tàu", "days": 1, "tripEnd": "destination"},
+        message="Đi Vũng Tàu 1 ngày về trong ngày từ TP.HCM bằng ô tô",
+    )
+    assert draft.tripEnd == "origin"
+
+
+@pytest.mark.asyncio
+async def test_groq_multi_key_rotates_on_429():
+    from app.providers.http import ProviderHTTP
+    from app.providers.key_health import reset_health
+    from app.services import groq_vision
+
+    reset_health()
+    seen_auth: list[str] = []
+
+    class FakeHTTP(ProviderHTTP):
+        async def request(self, method, url, **kwargs):
+            seen_auth.append(kwargs["headers"]["Authorization"])
+            if len(seen_auth) == 1:
+                raise PlannerError("PROVIDER_UNAVAILABLE", "Rate limited", 503, [{"upstreamStatus": 429}])
+            return {"choices": [{"finish_reason": "stop", "message": {"content": '{"ok":true}'}}]}
+
+    from app.errors import PlannerError
+    http = FakeHTTP(Settings(demo_provider=False, groq_api_key="k_a,k_b"))
+    try:
+        out = await groq_vision.request_groq_json([{"text": "hi"}], http, {"type": "object"}, "inst")
+        assert out == '{"ok":true}'
+        assert len(seen_auth) == 2
+        assert seen_auth[0] != seen_auth[1]
+    finally:
+        await http.close()

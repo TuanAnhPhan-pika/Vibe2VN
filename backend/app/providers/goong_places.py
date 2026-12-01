@@ -176,12 +176,13 @@ _AUTOCOMPLETE_CACHE: dict[tuple[str, str, str], dict] = {}
 _DETAIL_CACHE: dict[tuple[str, str], dict] = {}
 _LOCATION_CACHE: dict[tuple[str, str], Location] = {}
 _GOONG_KEY_LAST_AT: dict[str, float] = {}
+_GOONG_GLOBAL_LAST_AT: float = 0.0
 _GOONG_RR_INDEX: int = 0
 
 
 async def goong_request(http, path: str, params: dict) -> dict:
     import time
-    global _GOONG_RR_INDEX
+    global _GOONG_RR_INDEX, _GOONG_GLOBAL_LAST_AT
     keys = getattr(http.settings, "goong_api_keys", None) or (
         [k] if (k := getattr(http.settings, "goong_api_key", "")) else []
     )
@@ -190,7 +191,7 @@ async def goong_request(http, path: str, params: dict) -> dict:
     is_live = isinstance(http, ProviderHTTP)
     sem = getattr(http, "_goong_sem", None)
     if sem is None:
-        sem = asyncio.Semaphore(2)
+        sem = asyncio.Semaphore(1 if is_live else 2)
         try:
             setattr(http, "_goong_sem", sem)
         except AttributeError:
@@ -207,10 +208,15 @@ async def goong_request(http, path: str, params: dict) -> dict:
         while idx < len(ordered):
             key = ordered[idx]
             if is_live:
-                wait = 0.42 - (time.monotonic() - _GOONG_KEY_LAST_AT.get(key, 0.0))
+                now_mono = time.monotonic()
+                wait_key = 0.42 - (now_mono - _GOONG_KEY_LAST_AT.get(key, 0.0))
+                wait_global = 0.35 - (now_mono - _GOONG_GLOBAL_LAST_AT)
+                wait = max(wait_key, wait_global)
                 if wait > 0:
                     await asyncio.sleep(wait)
-                _GOONG_KEY_LAST_AT[key] = time.monotonic()
+                stamp = time.monotonic()
+                _GOONG_KEY_LAST_AT[key] = stamp
+                _GOONG_GLOBAL_LAST_AT = stamp
             try:
                 res = await http.request(
                     "GET", API + path, retry_rate_limited=False, params={**params, "api_key": key},
@@ -229,7 +235,7 @@ async def goong_request(http, path: str, params: dict) -> dict:
                     continue
                 if is_live and retries < 2 and status in (429, 502, 503):
                     retries += 1
-                    await asyncio.sleep(0.5 * retries)
+                    await asyncio.sleep(1.0 * retries)
                     continue
                 raise
     raise last_error or PlannerError("PROVIDER_ERROR", "Goong không phản hồi.", 502)

@@ -7,17 +7,20 @@ from app.providers.goong_places import goong_request
 from app.schemas import Location, RouteLeg
 from app.timezones import VN
 
-MODES = {"DRIVE": "car", "TWO_WHEELER": "bike"}
+MODES = {"DRIVE": "car", "TWO_WHEELER": "bike", "WALK": "bike"}
+WALK_MAX_LEG_METERS = 15_000
+WALK_SPEED_MPS = 1.25  # 4.5 km/h
 _MATRIX_CACHE: dict[tuple[str, str, str, str], tuple[int, float]] = {}
 _QUOTE_CACHE: dict[tuple[str, str, str, str], RouteLeg] = {}
 
 
-def _haversine_road_estimate(a: Location, b: Location) -> tuple[int, float]:
+def _haversine_road_estimate(a: Location, b: Location, mode: str = "DRIVE") -> tuple[int, float]:
     lat1, lon1, lat2, lon2 = map(math.radians, (a.lat, a.lng, b.lat, b.lng))
     dlat, dlon = lat2 - lat1, lon2 - lon1
     h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
     meters = max(100, math.ceil(2 * 6_371_000 * math.asin(min(1.0, math.sqrt(h))) * 1.3))
-    seconds = max(60.0, round(meters / (30_000 / 3600), 1))
+    speed_mps = WALK_SPEED_MPS if mode == "WALK" else (30_000 / 3600)
+    seconds = max(60.0, round(meters / speed_mps, 1))
     return meters, seconds
 
 
@@ -57,7 +60,12 @@ def route_leg(origin: str, target: str, mode: str, departure: datetime, element:
         isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
         for value in (distance, duration)
     )
-    if valid and mode == "TWO_WHEELER" and distance > 30_000 and duration > 0:
+    if valid and mode == "WALK":
+        if distance > WALK_MAX_LEG_METERS:
+            valid = False
+        elif distance > 0:
+            duration = max(60.0, round(float(distance) / WALK_SPEED_MPS, 1))
+    elif valid and mode == "TWO_WHEELER" and distance > 30_000 and duration > 0:
         speed_kmh = (distance / duration) * 3.6
         if speed_kmh < 40.0:
             duration = min(float(duration), round(distance / (42_000 / 3600), 1))
@@ -130,10 +138,13 @@ class GoongRoutesProvider:
             for a in source_ids:
                 for b in target_ids:
                     if a != b and matrix[a, b].routeStatus != "OK":
-                        meters, seconds = _haversine_road_estimate(coordinates[a], coordinates[b])
+                        meters, seconds = _haversine_road_estimate(coordinates[a], coordinates[b], mode=mode)
+                        ok_walk = mode != "WALK" or meters <= WALK_MAX_LEG_METERS
                         matrix[a, b] = RouteLeg(
                             fromPlaceId=a, toPlaceId=b, mode=mode, departureTime=departure,
-                            distanceMeters=meters, durationSeconds=seconds, routeStatus="OK",
+                            distanceMeters=meters if ok_walk else None,
+                            durationSeconds=seconds if ok_walk else None,
+                            routeStatus="OK" if ok_walk else "NO_ROUTE",
                             source="goong_routes", fetchedAt=now,
                         )
             return matrix

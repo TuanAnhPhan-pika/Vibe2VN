@@ -300,10 +300,14 @@ function suggestedActivityText(
 
   if (stop.matchedActivityIndex != null && activities[stop.matchedActivityIndex]) {
     const matchedName = activities[stop.matchedActivityIndex].name
-    if (!(arriveHour >= 11 && MORNING_ONLY_ACTIVITY_RE.test(matchedName))) {
+    const isNightActivity = /ăn đêm|về đêm|ban đêm|buổi tối|bar|pub|chợ đêm/i.test(matchedName)
+    const isFoodActivity = /ăn\s|phở|bún|ẩm thực|hải sản|lẩu|nướng|chay/i.test(matchedName)
+    const isMarket = /chợ|market/i.test(combined)
+    const activityFitsStop = !(isNightActivity && arriveHour < 16) && !(isFoodActivity && !isFood && !isCafe && !isMarket)
+    if (activityFitsStop && !(arriveHour >= 11 && MORNING_ONLY_ACTIVITY_RE.test(matchedName))) {
       return `Gợi ý cho hoạt động “${matchedName}”`
     }
-    if (isCafe) {
+    if (isCafe && arriveHour >= 11 && MORNING_ONLY_ACTIVITY_RE.test(matchedName)) {
       return arriveHour >= 18
         ? 'Gợi ý hoạt động: Cà phê chill buổi tối & thư giãn'
         : 'Gợi ý hoạt động: Thưởng thức cà phê chiều, thư giãn & check-in'

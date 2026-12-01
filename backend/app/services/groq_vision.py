@@ -6,15 +6,17 @@ from pathlib import Path
 
 from app.errors import PlannerError
 from app.providers.http import ProviderHTTP
-from app.providers.key_health import mark_cooldown, mark_healthy
+from app.providers.key_health import mark_cooldown, mark_healthy, ordered_keys
 from app.services.ai_vision import VISION_INSTRUCTIONS, dna_schema, parse_dna
 from app.services.experience_grouping import VERDICT_SCHEMA, group_times
 from app.services.video_frames import VideoFrames, extract_frame, run_process
 
 GROQ_COMPLETIONS = "https://api.groq.com/openai/v1/chat/completions"
+_GROQ_RR_INDEX: int = 0
 
 
 async def request_groq_json(parts, http, schema, instructions, *, timeout=18, max_tokens=850):
+    global _GROQ_RR_INDEX
     content = []
     for part in parts:
         if "text" in part:
@@ -24,35 +26,54 @@ async def request_groq_json(parts, http, schema, instructions, *, timeout=18, ma
             content.append({"type": "image_url", "image_url": {
                 "url": f"data:{image['mimeType']};base64,{image['data']}",
             }})
-    try:
-        response = await http.request(
-            "POST", GROQ_COMPLETIONS,
-            headers={"Authorization": f"Bearer {http.settings.groq_api_key}"},
-            retry_rate_limited=False, timeout=timeout,
-            json={
-                "model": http.settings.groq_model, "reasoning_effort": "none",
-                "response_format": {"type": "json_schema", "json_schema": {
-                    "name": "video_analysis", "strict": True, "schema": {**schema, "additionalProperties": False},
-                }},
-                "max_completion_tokens": max_tokens,
-                "messages": [
-                    {"role": "system", "content": instructions},
-                    {"role": "user", "content": content},
-                ],
-            },
-        )
-    except PlannerError as exc:
-        if isinstance(http, ProviderHTTP) and exc.details and exc.details[0].get("upstreamStatus") == 429:
-            mark_cooldown("groq", http.settings.groq_api_key, 45.0)
-        raise
-    if isinstance(http, ProviderHTTP):
-        mark_healthy("groq", http.settings.groq_api_key)
-    choices = response.get("choices") or []
-    if choices and choices[0].get("finish_reason") == "stop":
-        text = choices[0].get("message", {}).get("content")
-        if isinstance(text, str) and text.strip():
-            return text
-    raise PlannerError("AI_OUTPUT_INVALID", "Groq chưa trả được kết quả phân tích hợp lệ.", 502)
+    keys = getattr(http.settings, "groq_api_keys", None) or (
+        [k] if (k := getattr(http.settings, "groq_api_key", "")) else []
+    )
+    if not keys:
+        keys = [""]
+    is_live = isinstance(http, ProviderHTTP)
+    ordered = ordered_keys("groq", keys) if is_live else keys
+    if is_live and len(ordered) > 1:
+        shift = _GROQ_RR_INDEX % len(ordered)
+        _GROQ_RR_INDEX += 1
+        ordered = ordered[shift:] + ordered[:shift]
+
+    last_error: PlannerError | None = None
+    for key in ordered:
+        try:
+            response = await http.request(
+                "POST", GROQ_COMPLETIONS,
+                headers={"Authorization": f"Bearer {key}"},
+                retry_rate_limited=False, timeout=timeout,
+                json={
+                    "model": http.settings.groq_model, "reasoning_effort": "none",
+                    "response_format": {"type": "json_schema", "json_schema": {
+                        "name": "video_analysis", "strict": True, "schema": {**schema, "additionalProperties": False},
+                    }},
+                    "max_completion_tokens": max_tokens,
+                    "messages": [
+                        {"role": "system", "content": instructions},
+                        {"role": "user", "content": content},
+                    ],
+                },
+            )
+            if is_live and key:
+                mark_healthy("groq", key)
+            choices = response.get("choices") or []
+            if choices and choices[0].get("finish_reason") == "stop":
+                text = choices[0].get("message", {}).get("content")
+                if isinstance(text, str) and text.strip():
+                    return text
+            last_error = PlannerError("AI_OUTPUT_INVALID", "Groq chưa trả được kết quả phân tích hợp lệ.", 502)
+        except PlannerError as exc:
+            last_error = exc
+            status = exc.details[0].get("upstreamStatus") if exc.details else None
+            if is_live and key and status in (401, 403, 429, 503):
+                mark_cooldown("groq", key, 900.0 if status in (401, 403) else 45.0)
+            if status in (401, 403, 429, 500, 502, 503) or exc.code == "PROVIDER_UNAVAILABLE":
+                continue
+            raise
+    raise last_error or PlannerError("AI_OUTPUT_INVALID", "Groq chưa trả được kết quả phân tích hợp lệ.", 502)
 
 
 async def frame_sheet(samples, settings):

@@ -219,11 +219,13 @@ export default function TripWizard() {
     setVersions(prev => [...prev, plan]); setViewVersion(null); setDraft(plan.preferences); setSlipOpened(false)
     const modeChip = plan.preferences.travelMode === 'TWO_WHEELER' ? 'Đổi sang ô tô' : 'Đổi sang xe máy'
     const avoidsBar = plan.preferences.avoid.some(a => /bar|pub|lounge|club|nightlife/i.test(a))
-    setSuggestions(
-      avoidsBar
-        ? ['Kéo dài tới 00:00', modeChip, 'Tính lại lịch']
-        : ['Kéo dài tới 00:00', 'Thêm bar chill & ăn đêm', modeChip, 'Tính lại lịch'],
-    )
+    const canExtendNight = plan.preferences.dayEndHour < 24
+    setSuggestions([
+      ...(canExtendNight ? ['Kéo dài tới 00:00'] : []),
+      ...(!avoidsBar ? ['Thêm bar chill & ăn đêm'] : []),
+      modeChip,
+      'Tính lại lịch',
+    ])
     setMobileView('plan')
     add('assistant', plan.itineraryVersion === 1 ? 'Mình đã dựng lịch từ những điều kiện bạn cung cấp. Bạn có thể xem bản đồ tương tác, lọc theo ngày và nhắn thêm để tinh chỉnh lịch bên phải nhé.' : `Đã cập nhật lịch V${plan.itineraryVersion} ở bảng bên phải. Xem mục Video & Nguồn để đối chiếu các thay đổi.`, plan)
   }

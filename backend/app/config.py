@@ -87,6 +87,10 @@ class Settings(BaseSettings):
         return [key.strip() for key in self.serper_api_key.split(",") if key.strip()]
 
     @property
+    def groq_api_keys(self) -> list[str]:
+        return [key.strip() for key in self.groq_api_key.split(",") if key.strip()]
+
+    @property
     def active_serp_keys(self) -> list[str]:
         return self.serper_api_keys if self.serp_provider == "serper" else self.serpapi_api_keys
 

@@ -258,37 +258,41 @@ async def _request_gemini_chat(prompt: str, settings: Settings) -> dict | None:
 
 
 async def _request_groq_chat(prompt: str, settings: Settings) -> dict | None:
-    key = settings.groq_api_key.strip()
-    if not key or is_cooled_down("groq", key):
+    keys = settings.groq_api_keys
+    if not keys:
         return None
     http = ProviderHTTP(settings)
     try:
-        raw = await http.request(
-            "POST",
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            retry_rate_limited=False,
-            timeout=8,
-            json={
-                "model": settings.groq_model or "qwen/qwen3.8-27b",
-                "reasoning_effort": "none",
-                "temperature": 0.2,
-                "max_tokens": 380,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": "Trả về đúng 1 JSON object hợp lệ với các khóa: inScope, draftPatch, replanAction, reply, suggestions."},
-                    {"role": "user", "content": prompt},
-                ],
-            },
-        )
-        mark_healthy("groq", key)
-        choices = raw.get("choices") or []
-        text = choices[0].get("message", {}).get("content") if choices else None
-        if text:
-            return json.loads(text)
-    except Exception:
-        mark_cooldown("groq", key, 45.0)
-        return None
+        for key in ordered_keys("groq", keys):
+            if is_cooled_down("groq", key):
+                continue
+            try:
+                raw = await http.request(
+                    "POST",
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}"},
+                    retry_rate_limited=False,
+                    timeout=8,
+                    json={
+                        "model": settings.groq_model or "qwen/qwen3.8-27b",
+                        "reasoning_effort": "none",
+                        "temperature": 0.2,
+                        "max_tokens": 380,
+                        "response_format": {"type": "json_object"},
+                        "messages": [
+                            {"role": "system", "content": "Trả về đúng 1 JSON object hợp lệ với các khóa: inScope, draftPatch, replanAction, reply, suggestions."},
+                            {"role": "user", "content": prompt},
+                        ],
+                    },
+                )
+                mark_healthy("groq", key)
+                choices = raw.get("choices") or []
+                text = choices[0].get("message", {}).get("content") if choices else None
+                if text:
+                    return json.loads(text)
+            except Exception:
+                mark_cooldown("groq", key, 45.0)
+                continue
     finally:
         await http.close()
     return None
@@ -560,6 +564,11 @@ def _merge_patch(
     if tm in ("self", "booked", "rental"):
         current_tr = data.get("transport") or {}
         data["transport"] = Transport(**{**current_tr, "method": tm}).model_dump()
+    if message and re.search(
+        r"\b(?:ve trong ngay|di ve trong ngay|khu hoi trong ngay|sang di toi ve|di sang ve chieu|di sang ve toi)\b",
+        plain(message),
+    ):
+        data["tripEnd"] = "origin"
     if data.get("region") and not data.get("tripEnd"):
         data["tripEnd"] = "destination" if (data.get("days") or 1) > 1 or plain(data.get("origin") or "") != plain(data["region"]) else "origin"
     return ChatDraft.model_validate(data)
