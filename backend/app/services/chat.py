@@ -51,10 +51,11 @@ _GENERIC_CATEGORY_RE = re.compile(
     r"^(?:"
     r"am thuc(?:\s+\w+){0,3}|dac san(?:\s+\w+){0,3}|mon an(?:\s+\w+){0,3}|do an(?:\s+\w+){0,3}|an dem(?:\s+\w+){0,3}|"
     r"ca phe(?:\s+(?:muoi|dep|chill|view|trung|sua|yen tinh|song ao|ngam hoang hon|san may)){1,3}|ca phe|cafe|coffee|"
-    r"chua co|den chua|chua chieng|van hoa|tam linh|lich su|"
+    r"chua co|den chua|chua chieng|chua|den|van hoa|tam linh|lich su|"
     r"miet vuon(?:\s+trai cay)?|vuon trai cay|"
     r"bai bien(?:\s+(?:hoang so|dep|sach))?|bien|nui|rung|thac|ho|"
-    r"cho dem(?:\s+hai san)?|hai san|bar(?:\s+chill)?|sunset bar(?:\s+ngam hoang hon)?|pub|lounge|nhac song|pho di bo|"
+    r"cho dem(?:\s+hai san)?|cho|quan an|nha hang|quan|cong vien|bao tang|vuon hoa|nong trai|farm|khu du lich|khu vui choi|"
+    r"hai san|bar(?:\s+chill)?|sunset bar(?:\s+ngam hoang hon)?|pub|lounge|nhac song|pho di bo|"
     r"ngam hoang hon|san may|ngam binh minh|check[\s-]*in|song ao|yen tinh|thu gian|tham quan|mua sam"
     r")$"
 )
@@ -71,8 +72,10 @@ def split_place_and_timing(raw_clause: str, max_days: int = 7) -> tuple[str, Mus
     cleaned = raw_clause.strip(" ,.;")
     if not cleaned:
         return "", None
+    if is_generic_category_phrase(cleaned):
+        return cleaned, None
     place_part = re.split(
-        r"\s+(?:lúc|vào|buổi|sáng|trưa|chiều|tối|đêm|ngày\s+\d|luc|vao|buoi|sang|trua|chieu|toi|dem|ngay\s+\d)\b",
+        r"\s+(?:lúc|vào|buổi|sáng|trưa|chiều|tối|(?<!chợ\s)(?<!phố\s)đêm|ngày\s+\d|luc|vao|buoi|sang|trua|chieu|toi|(?<!cho\s)(?<!pho\s)dem|ngay\s+\d)\b",
         cleaned,
         maxsplit=1,
         flags=re.IGNORECASE,
@@ -203,7 +206,11 @@ def next_field(draft):
 
 
 def parse_date(text):
-    normalized = plain(text)
+    cleaned = text.strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}", cleaned):
+        value = datetime.fromisoformat(cleaned)
+        return (value.replace(tzinfo=VN) if value.utcoffset() is None else value.astimezone(VN)).isoformat()
+    normalized = plain(cleaned)
     now = datetime.now(VN)
     clock = re.search(r"(\d{1,2})[:h](\d{2})", normalized)
     hour, minute = (int(clock[1]), int(clock[2])) if clock else (7, 0)
@@ -247,16 +254,19 @@ def _extract_day_end_hour(text: str) -> int | None:
 
 
 def _extract_budget(text: str) -> int | None:
-    shorthand = re.search(r"(\d+)\s*(?:tr|trieu)\s*(\d+)", text)
+    ruoi = re.search(r"(\d+)\s*(?:tr|trieu|cu)\s*ruoi\b", text)
+    if ruoi:
+        return int((int(ruoi[1]) + 0.5) * 1_000_000)
+    shorthand = re.search(r"(\d+)\s*(?:tr|trieu|cu)\s*(\d+)", text)
     if shorthand:
         digits = shorthand[2]
         return int((int(shorthand[1]) + int(digits) / (10 ** len(digits))) * 1_000_000)
-    match = re.search(r"(\d+(?:[.,]\d+)?)\s*(trieu|tr|million|tram\s*(?:nghin|ngan|k)|k|nghin|ngan)\b", text)
+    match = re.search(r"(\d+(?:[.,]\d+)?)\s*(trieu|tr|cu|million|tram\s*(?:nghin|ngan|k)|k|nghin|ngan)\b", text)
     if not match:
         return None
     val = float(match[1].replace(",", "."))
     unit = match[2]
-    if unit in ("trieu", "tr", "million"):
+    if unit in ("trieu", "tr", "cu", "million"):
         return int(val * 1_000_000)
     if "tram" in unit:
         return int(val * 100_000)

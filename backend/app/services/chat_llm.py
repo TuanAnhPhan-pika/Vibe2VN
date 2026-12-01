@@ -7,15 +7,17 @@ from datetime import datetime
 from app.config import Settings
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy, ordered_keys
-from app.schemas import ChatDraft, ChatRequest, MustVisitTiming, Preferences, Transport
+from app.schemas import MAX_ROAD_KM, ChatDraft, ChatRequest, MustVisitTiming, Preferences, Transport
 from app.services.gemini_vision import FALLBACK_GEMINI_MODELS
 from app.services.chat import (
     QUESTIONS,
+    _extract_budget,
     _extract_inline_must_visits,
     _next_unasked_must_visit,
     chat,
     is_generic_category_phrase,
     next_field,
+    parse_date,
     parse_plan_edit_command,
     split_place_and_timing,
 )
@@ -322,7 +324,44 @@ def _merge_patch(
     for key in scalar_keys:
         val = patch.get(key)
         if val is not None and val != "":
-            if key == "days":
+            if key in ("origin", "region"):
+                val = str(val).strip()[:200]
+                if not val:
+                    continue
+            elif key == "startAt":
+                try:
+                    val = parse_date(str(val).strip())
+                except Exception:
+                    continue
+            elif key == "budgetVnd":
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    b_val = int(val)
+                else:
+                    b_val = _extract_budget(plain(str(val)))
+                if not b_val or b_val < 1 or b_val > 1_000_000_000:
+                    continue
+                val = b_val
+            elif key == "maxOneWayKm":
+                try:
+                    km_val = float(str(val).lower().replace("km", "").strip())
+                except (TypeError, ValueError):
+                    continue
+                if km_val <= 0 or km_val > MAX_ROAD_KM:
+                    continue
+                val = km_val
+            elif key == "tripEnd":
+                val = str(val).strip().lower()
+                if val not in ("origin", "destination"):
+                    continue
+            elif key == "pace":
+                val = str(val).strip().lower()
+                if val not in ("relaxed", "balanced", "packed"):
+                    continue
+            elif key == "vibeMode":
+                val = str(val).strip().lower()
+                if val not in ("strict", "balanced", "flexible"):
+                    continue
+            elif key == "days":
                 try:
                     d_val = int(val)
                 except (TypeError, ValueError):
@@ -362,6 +401,10 @@ def _merge_patch(
                 if val not in ("DRIVE", "TWO_WHEELER", "WALK"):
                     continue
             data[key] = val
+    if not data.get("travelMode") and message:
+        msg_plain = plain(message)
+        if re.search(r"\b(di bo|walking|bo hanh)\b", msg_plain) and not re.search(r"\b(xe may|o to|xe hoi)\b", msg_plain):
+            data["travelMode"] = "WALK"
     pc = patch.get("partyComposition")
     if isinstance(pc, dict):
         adults = max(0, min(20, int(pc.get("adults") or 0)))
@@ -389,7 +432,8 @@ def _merge_patch(
         existing = (data.get("wishes") or "").strip()
         raw_wish = patch["wishes"]
         new_wish = ", ".join(str(x).strip() for x in raw_wish if str(x).strip()) if isinstance(raw_wish, list) else str(raw_wish).strip()
-        data["wishes"] = f"{existing}; {new_wish}" if existing and new_wish.lower() not in existing.lower() else (new_wish or existing)
+        merged_wish = f"{existing}; {new_wish}" if existing and new_wish.lower() not in existing.lower() else (new_wish or existing)
+        data["wishes"] = merged_wish[:2000]
     if isinstance(patch.get("mustVisit"), list):
         raw_items = [str(x).strip() for x in patch["mustVisit"] if str(x).strip()]
         forced_intent = not message or bool(_MUST_VISIT_INTENT_RE.search(plain(message)))
@@ -397,6 +441,10 @@ def _merge_patch(
         current_timings = dict(data.get("mustVisitTimings") or {})
         existing_wishes = (data.get("wishes") or "").strip()
         for raw in raw_items:
+            if not forced_intent and is_generic_category_phrase(raw):
+                if raw.lower() not in existing_wishes.lower():
+                    existing_wishes = f"{existing_wishes}; {raw}" if existing_wishes else raw
+                continue
             place_name, inline_timing = split_place_and_timing(raw, max_days=data.get("days") or 7)
             if not place_name:
                 continue
@@ -412,7 +460,7 @@ def _merge_patch(
         if current_timings:
             data["mustVisitTimings"] = current_timings
         if existing_wishes:
-            data["wishes"] = existing_wishes
+            data["wishes"] = existing_wishes[:2000]
     if isinstance(patch.get("mustVisitTimings"), dict):
         current_timings = dict(data.get("mustVisitTimings") or {})
         for raw_key, raw_val in patch["mustVisitTimings"].items():

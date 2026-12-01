@@ -1031,3 +1031,45 @@ async def test_unverified_breakfast_only_blocked_at_lunch_and_dinner_while_verif
     scheduled_ids = [s.place.canonicalId for s in days[0].stops]
     assert "pho_unv" not in scheduled_ids
     assert "pho_ver" in scheduled_ids
+
+
+def test_merge_patch_hardens_start_at_enums_and_walk_fallback():
+    from app.schemas import ChatDraft
+    from app.services.chat_llm import _merge_patch
+
+    merged = _merge_patch(
+        ChatDraft(),
+        {
+            "origin": "TP.HCM",
+            "region": "Đà Lạt",
+            "startAt": "2026-12-05T07:00:00",
+            "days": 2,
+            "budgetVnd": "3 củ rưỡi",
+            "pace": "super_fast",
+            "tripEnd": "somewhere",
+        },
+        message="đi chơi 2 ngày bằng đi bộ",
+    )
+    assert merged.origin == "TP.HCM"
+    assert merged.region == "Đà Lạt"
+    assert merged.startAt == "2026-12-05T07:00:00+07:00"
+    assert merged.budgetVnd == 3_500_000
+    assert merged.travelMode == "WALK"
+    assert merged.pace == "balanced"
+    assert merged.tripEnd == "destination"
+
+    merged_text_start = _merge_patch(
+        ChatDraft(),
+        {"origin": "TP.HCM", "region": "Vũng Tàu", "startAt": "cuối tuần 07:00", "days": 2},
+    )
+    assert merged_text_start.region == "Vũng Tàu"
+    assert merged_text_start.startAt is not None and "+07:00" in merged_text_start.startAt
+
+
+def test_generic_cho_dem_not_truncated_to_must_visit_cho():
+    from app.services.chat import is_generic_category_phrase, split_place_and_timing
+
+    assert is_generic_category_phrase("chợ đêm") is True
+    assert is_generic_category_phrase("chợ") is True
+    assert split_place_and_timing("chợ đêm") == ("chợ đêm", None)
+    assert split_place_and_timing("chợ đêm Phú Quốc") == ("chợ đêm Phú Quốc", None)
