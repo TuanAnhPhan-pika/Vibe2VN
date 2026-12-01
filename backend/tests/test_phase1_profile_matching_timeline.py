@@ -1583,3 +1583,33 @@ async def test_groq_multi_key_rotates_on_429():
         assert seen_auth[0] != seen_auth[1]
     finally:
         await http.close()
+
+
+def test_shortlist_reserves_restaurants_and_dinner_venues_not_scheduled_for_breakfast():
+    from app.domain.experience import venue_kind
+    from app.domain.matcher import shortlist
+    from app.domain.planner import _is_breakfast_venue
+
+    day_start = datetime(2026, 12, 6, 8, 0, tzinfo=VN)
+    hang_duong = _make_place("hd1", "Hàng Dương Quán Quận 1", category="restaurant", tags=["food"], day_start=day_start).model_copy(
+        update={"mealRole": "all_meals"}
+    )
+    pho_hoa = _make_place("ph1", "Phở Hòa Pasteur", category="restaurant", tags=["food"], day_start=day_start).model_copy(
+        update={"mealRole": "all_meals"}
+    )
+    dimsum = _make_place("ds1", "FUKEE DimSum & Noodle HOUSE", category="restaurant", tags=["food"], day_start=day_start)
+    assert _is_breakfast_venue(hang_duong) is False
+    assert _is_breakfast_venue(pho_hoa) is True
+    assert _is_breakfast_venue(dimsum) is True
+
+    attractions = [
+        _make_place(f"at{i}", f"Điểm tham quan {i}", category="tourist_attraction", tags=["explore"], score=95 - i * 0.5, day_start=day_start)
+        for i in range(18)
+    ]
+    restaurants = [
+        _make_place(f"rs{i}", f"Nhà hàng {i}", category="restaurant", tags=["food"], score=60 - i, day_start=day_start)
+        for i in range(5)
+    ]
+    picked = shortlist([*attractions, *restaurants], set(), 20, min_restaurants=4)
+    assert len(picked) == 20
+    assert sum(1 for p in picked if venue_kind(p) in {"restaurant", "seafood"}) >= 4

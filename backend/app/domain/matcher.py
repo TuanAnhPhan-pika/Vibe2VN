@@ -121,7 +121,7 @@ def _is_breakfast_candidate(place: Place) -> bool:
     )
 
 
-def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
+def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None, min_restaurants: int = 0):
     if limit is None:
         return ranked
     required = [place for place in ranked if place.canonicalId in locked]
@@ -152,7 +152,25 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
         optional = list(unique.values())
         optional.sort(key=lambda place: (not place.openWindows if prefer_known_hours else False, not place.activityMatches, groups[place.canonicalId], -place.score))
     if dna is None:
-        return required + optional[:max(0, limit - len(required))]
+        slots = max(0, limit - len(required))
+        chosen = optional[:slots]
+        if min_restaurants > 0 and len(optional) > slots:
+            meal_count = sum(1 for p in [*required, *chosen] if venue_kind(p) in {"restaurant", "seafood"})
+            if meal_count < min_restaurants:
+                extra_meals = [
+                    p for p in optional[slots:]
+                    if venue_kind(p) in {"restaurant", "seafood"}
+                ][:min_restaurants - meal_count]
+                if extra_meals:
+                    keep = []
+                    dropped = 0
+                    for p in reversed(chosen):
+                        if dropped < len(extra_meals) and venue_kind(p) not in {"restaurant", "seafood"}:
+                            dropped += 1
+                            continue
+                        keep.append(p)
+                    chosen = list(reversed(keep)) + extra_meals
+        return required + chosen
 
     # Reserve a market candidate for a same-venue group without awarding credit for its steps.
     market_group = any(
@@ -192,6 +210,16 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None):
         if match is not None:
             coverage.append(match)
             remaining.remove(match)
+    if min_restaurants > 0:
+        cur_meals = sum(1 for p in [*required, *coverage] if venue_kind(p) in {"restaurant", "seafood"})
+        if cur_meals < min_restaurants:
+            extra_meals = [
+                p for p in by_score
+                if p in remaining and venue_kind(p) in {"restaurant", "seafood"}
+            ][:min_restaurants - cur_meals]
+            for meal in extra_meals:
+                coverage.append(meal)
+                remaining.remove(meal)
     result = required + (coverage + remaining)[:max(0, limit - len(required))]
     if len(result) > 4:
         max_markets = max(1, min(2, int(limit * 0.15)))

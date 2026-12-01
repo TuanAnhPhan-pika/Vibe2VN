@@ -208,10 +208,12 @@ class Pipeline:
         ) or pace_units * prefs.days
         if prefs.stopsPerDay and len(prefs.stopsPerDay) < prefs.days:
             target_units += pace_units * (prefs.days - len(prefs.stopsPerDay))
-        shortlist_limit = min(shortlist_cap, max(self.settings.top_n, target_units * 2, prefs.days * 6 + 2))
+        shortlist_limit = min(shortlist_cap, max(20, self.settings.top_n, target_units * 2 + 6, prefs.days * 8 + 6))
+        skip_all_meals = "skip_all_meals" in {d.lower() for d in (prefs.dietaryConstraints or [])}
         selected = shortlist(
             ranked, locked, shortlist_limit if place_ids is None else None,
             prefer_known_hours=preliminary and self.settings.require_opening_hours, dna=dna if preliminary else None,
+            min_restaurants=0 if skip_all_meals else max(4, prefs.days * 2 + 2),
         )
         if needs_details and selected:
             selected, errors = await self.place_pool.details([p.canonicalId for p in selected], window_prefs)

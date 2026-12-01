@@ -58,13 +58,13 @@ _NON_BREAKFAST_RE = re.compile(r"\b(nuong|bbq|lau|buffet|nhau|bia|com nieu|hai s
 def _is_breakfast_venue(place: Place) -> bool:
     meal_role = getattr(place, "mealRole", None)
     regex_breakfast = bool(
-        re.search(r"\b(phở|bún|cháo|xôi|bánh mì|bánh căn|bánh ướt|bánh cuốn|bánh canh|hủ tiếu|mì quảng|điểm tâm|ăn sáng|lòng gà|bánh bèo)\b", place.name.lower())
-        or re.search(r"\b(pho bo|pho ga|pho kho|quan pho|tiem pho|bun bo|bun rieu|bun ca|banh mi|banh can|banh uot|banh cuon|banh canh|hu tieu|mi quang|diem tam|an sang|long ga|banh beo)\b", plain(place.name))
+        re.search(r"\b(phở|bún|cháo|xôi|bánh mì|bánh căn|bánh ướt|bánh cuốn|bánh canh|hủ tiếu|mì quảng|điểm tâm|ăn sáng|lòng gà|bánh bèo|dimsum|dim sum)\b", place.name.lower())
+        or re.search(r"\b(pho bo|pho ga|pho kho|quan pho|tiem pho|bun bo|bun rieu|bun ca|banh mi|banh can|banh uot|banh cuon|banh canh|hu tieu|mi quang|diem tam|an sang|long ga|banh beo|dimsum|dim sum)\b", plain(place.name))
     )
     if meal_role == "breakfast":
         return True
     if meal_role == "all_meals":
-        return regex_breakfast or not bool(_NON_BREAKFAST_RE.search(plain(place.name)))
+        return regex_breakfast
     return regex_breakfast and meal_role not in {"dinner", "none"}
 
 
