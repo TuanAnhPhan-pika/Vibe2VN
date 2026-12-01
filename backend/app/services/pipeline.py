@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from app.config import Settings
 from app.domain.experience import venue_kind
@@ -23,7 +23,7 @@ from app.providers.viator import ViatorProvider
 from app.schemas import ExperienceDNA, Plan, Preferences, Source, Totals
 from app.services.affiliate import build_affiliate_offers, build_timeline_milestones, search_stay_suggestions
 from app.services.ai_matching import semantic_match_places
-from app.services.intent_parser import parse_wishes
+from app.services.intent_parser import parse_wishes, plain
 from app.services.group_offers import gather_group_offers
 from app.services.place_pool import PlaceDataPool, resolve_locked
 from app.services.place_tagger import tag_places_with_ai
@@ -31,10 +31,29 @@ from app.services.video_understanding import understand_video
 from app.timezones import VN
 
 
-def _validate_day_window(prefs: Preferences) -> None:
+def _validate_day_window(prefs: Preferences, *, trip: TripRoute | None = None) -> None:
     day_start = prefs.startAt.astimezone(VN)
     day_end = day_start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=prefs.dayEndHour)
-    if day_start >= day_end:
+    is_intercity_stay = prefs.tripEnd == "destination" and plain(prefs.origin) != plain(prefs.region)
+    if trip is None:
+        if not is_intercity_stay and day_start >= day_end:
+            raise PlannerError(
+                "INVALID_DAY_WINDOW",
+                "Giờ khởi hành phải sớm hơn giờ kết thúc ngày.",
+                422,
+                action_hint="Bấm Sửa điều kiện để chọn giờ khởi hành sớm hơn hoặc tăng giờ kết thúc mỗi ngày (ví dụ tới 00:00–02:00).",
+            )
+        return
+    if is_intercity_stay:
+        est_arrival = day_start + timedelta(seconds=trip.distance.durationSeconds)
+        if est_arrival.date() == day_start.date() and day_start >= day_end:
+            raise PlannerError(
+                "INVALID_DAY_WINDOW",
+                "Giờ khởi hành phải sớm hơn giờ kết thúc ngày.",
+                422,
+                action_hint="Bấm Sửa điều kiện để chọn giờ khởi hành sớm hơn hoặc tăng giờ kết thúc mỗi ngày (ví dụ tới 00:00–02:00).",
+            )
+    elif day_start >= day_end:
         raise PlannerError(
             "INVALID_DAY_WINDOW",
             "Giờ khởi hành phải sớm hơn giờ kết thúc ngày.",
@@ -80,6 +99,7 @@ class Pipeline:
         _validate_day_window(prefs)
         require_maps(self.settings)
         trip = await self.check_trip(prefs)
+        _validate_day_window(prefs, trip=trip)
         if dna is None:
             dna, video_source = await understand_video(  # A
                 upload, self.http, video_url=video_url, use_demo=prefs.useDemoVideo,
@@ -108,13 +128,22 @@ class Pipeline:
         _validate_day_window(prefs)
         intent = parse_wishes(prefs)  # B
         trip = trip or await self.check_trip(prefs)  # C
+        _validate_day_window(prefs, trip=trip)
+        start_vn = prefs.startAt.astimezone(VN)
+        is_intercity_stay = prefs.tripEnd == "destination" and plain(prefs.origin) != plain(prefs.region)
+        trip_arrival = (start_vn + timedelta(seconds=trip.distance.durationSeconds)) if is_intercity_stay else None
+        window_prefs = (
+            prefs.model_copy(update={"startAt": datetime.combine(trip_arrival.date(), time(7, 0), VN)})
+            if trip_arrival is not None and trip_arrival.date() > start_vn.date()
+            else prefs
+        )
         origin = GeoOrigin(trip.origin.id, trip.origin.location)
         if place_ids is None:
             pool, warnings = await self.place_pool.discover(
-                prefs, dna, intent, origin, destination=trip.destination.location,
+                window_prefs, dna, intent, origin, destination=trip.destination.location,
             )
         else:
-            pool, failures = await self.place_pool.details(place_ids, prefs)
+            pool, failures = await self.place_pool.details(place_ids, window_prefs)
             warnings = [f"Không lấy được chi tiết: {pid}." for pid in failures]
         provider_partial = bool(warnings)
 
@@ -134,7 +163,7 @@ class Pipeline:
             need_explore = len(pool) < prefs.days * 6
             if need_food or need_explore:
                 extra = await self.place_pool.top_up_discover(
-                    prefs,
+                    window_prefs,
                     {p.canonicalId for p in pool} | {origin.place_id},
                     trip.destination.location,
                     need_food=need_food,
@@ -156,7 +185,7 @@ class Pipeline:
                 warnings.append("AI có độ tin cậy thấp khi đọc các khung hình video. Hãy kiểm tra mục Experience DNA.")
         else:
             if place_ids is not None:
-                await self.place_pool.add_evidence(pool, prefs, locked=locked)
+                await self.place_pool.add_evidence(pool, window_prefs, locked=locked)
                 pool, more_warnings = filter_by_road(pool, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
                 warnings.extend(more_warnings)
             pool, budget_warnings = budget_candidates(pool, prefs, locked)
@@ -184,7 +213,7 @@ class Pipeline:
             prefer_known_hours=preliminary and self.settings.require_opening_hours, dna=dna if preliminary else None,
         )
         if needs_details and selected:
-            selected, errors = await self.place_pool.details([p.canonicalId for p in selected], prefs)
+            selected, errors = await self.place_pool.details([p.canonicalId for p in selected], window_prefs)
             if errors:
                 provider_partial = True
                 warnings.append(f"Không lấy được chi tiết {len(errors)} địa điểm; đã loại khỏi lịch.")
@@ -192,7 +221,7 @@ class Pipeline:
                 raise PlannerError("MUST_VISIT_DETAILS_UNAVAILABLE", "Chưa xác minh được chi tiết điểm bắt buộc. Hãy thử lại; điểm này chưa bị xóa khỏi yêu cầu.")
             selected, more_warnings = filter_by_road(selected, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
             warnings.extend(more_warnings)
-            await self.place_pool.add_evidence(selected, prefs, locked=locked)
+            await self.place_pool.add_evidence(selected, window_prefs, locked=locked)
             selected, closure_warnings = filter_by_road(selected, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
             warnings.extend(closure_warnings)
             selected, budget_warnings = budget_candidates(selected, prefs, locked)
@@ -238,7 +267,8 @@ class Pipeline:
             warnings.append("Không lấy được một phần ma trận tuyến từ nhà cung cấp.")
         try:
             days, totals, planning_warnings, explanations = await schedule(  # G
-                selected, prefs, locked, origin.place_id, self.routes, matrix, destination_id=destination_id
+                selected, prefs, locked, origin.place_id, self.routes, matrix,
+                destination_id=destination_id, trip_arrival=trip_arrival,
             )
         except PlannerError as error:
             if error.code != "NO_FEASIBLE_PLAN" or not dna.groups:

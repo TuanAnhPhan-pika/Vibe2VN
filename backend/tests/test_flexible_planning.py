@@ -169,8 +169,8 @@ async def test_day_end_hour_does_not_block_road_travel_legs():
     days, _, warnings, _ = await schedule(
         places, prefs, set(), "goong:origin", LongDriveRoutes(), matrix, destination_id="goong:dest"
     )
-    assert len(days) == 2
-    assert days[0].stops == []
-    assert days[0].endLeg is not None
-    assert len(days[1].stops) == 1
-    assert any("Ngày 1 di chuyển" in w for w in warnings)
+    assert len(days) == 1
+    assert days[0].date == "2026-11-27"
+    assert len(days[0].stops) == 1
+    assert days[0].stops[0].leg.durationSeconds == 6 * 3600
+    assert days[0].stops[0].arriveAt >= datetime(2026, 11, 27, 8, 0, tzinfo=VN)

@@ -1134,3 +1134,139 @@ async def test_invalid_day_window_fails_fast_before_calling_providers(monkeypatc
         assert exc_info.value.action_hint
     finally:
         await pipe.close()
+
+
+@pytest.mark.asyncio
+async def test_overnight_intercity_departure_schedules_next_morning_and_day2_at_8am():
+    depart = datetime(2026, 12, 3, 23, 0, tzinfo=VN)
+    tour_day1 = datetime(2026, 12, 4, 7, 0, tzinfo=VN)
+    tour_day2 = datetime(2026, 12, 5, 7, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="TP.HCM", region="Đà Lạt",
+        startAt=depart, days=2, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="destination",
+        maxOneWayKm=350, budgetVnd=5_000_000, travelers=2, pace="balanced",
+    )
+
+    def _two_day_place(pid: str, name: str, *, category: str = "tourist_attraction", tags: list[str] | None = None, score: float = 80.0) -> Place:
+        p = _make_place(pid, name, category=category, tags=tags, score=score, day_start=tour_day1, open_hour=7, close_hour=22)
+        p.openWindows.append(OpenWindow(
+            start=tour_day2.replace(hour=7, minute=0, second=0, microsecond=0),
+            end=tour_day2.replace(hour=22, minute=0, second=0, microsecond=0),
+        ))
+        return p
+
+    places = [
+        _two_day_place(f"dl{i}", f"Điểm Đà Lạt {i}", score=90 - i)
+        for i in range(1, 9)
+    ]
+    dest_id = "dest:dalat"
+    origin_id = "origin:hcm"
+    ids = [origin_id, dest_id, *[p.canonicalId for p in places]]
+    matrix = {}
+    for a in ids:
+        for b in ids:
+            if a == b:
+                continue
+            dur = 21600 if a == origin_id else 600
+            matrix[(a, b)] = RouteLeg(
+                fromPlaceId=a, toPlaceId=b, mode="DRIVE", departureTime=depart,
+                distanceMeters=300_000 if a == origin_id else 3500,
+                durationSeconds=dur, routeStatus="OK", source="test_routes",
+            )
+
+    class _OvernightRoutes:
+        async def quote(self, origin: str, destination: str, mode: str, departure: datetime) -> RouteLeg:
+            dur = 21600 if origin == origin_id else 600
+            return RouteLeg(
+                fromPlaceId=origin, toPlaceId=destination, mode=mode, departureTime=departure,
+                distanceMeters=300_000 if origin == origin_id else 3500,
+                durationSeconds=dur, routeStatus="OK", source="test_routes",
+            )
+
+    days, _, _, _ = await schedule(
+        places, prefs, set(), origin_id, _OvernightRoutes(), matrix,
+        destination_id=dest_id, trip_arrival=depart + timedelta(seconds=21600),
+    )
+    assert len(days) == 2
+    assert days[0].date == "2026-12-04"
+    assert days[0].stops[0].arriveAt >= tour_day1
+    assert days[0].stops[-1].departAt <= tour_day1.replace(hour=22, minute=0)
+    assert days[1].date == "2026-12-05"
+    assert 8 <= days[1].stops[0].arriveAt.hour <= 10
+
+
+def test_intracity_late_departure_still_fails_fast_invalid_day_window():
+    from app.domain.geo_filter import TripRoute
+    from app.errors import PlannerError
+    from app.schemas import TripDistance, TripPoint
+    from app.services.pipeline import _validate_day_window
+
+    intracity_prefs = Preferences(
+        origin="Phú Quốc", region="Phú Quốc",
+        startAt=datetime(2026, 12, 3, 23, 0, tzinfo=VN),
+        days=2, dayEndHour=22, travelMode="TWO_WHEELER", tripEnd="destination",
+        budgetVnd=3_000_000, travelers=2,
+    )
+    with pytest.raises(PlannerError) as exc_info:
+        _validate_day_window(intracity_prefs)
+    assert exc_info.value.code == "INVALID_DAY_WINDOW"
+
+    intercity_prefs = Preferences(
+        origin="TP.HCM", region="Đà Lạt",
+        startAt=datetime(2026, 12, 3, 23, 0, tzinfo=VN),
+        days=2, dayEndHour=22, travelMode="DRIVE", tripEnd="destination",
+        budgetVnd=5_000_000, travelers=2,
+    )
+    # Must NOT raise before check_trip resolves travel duration
+    _validate_day_window(intercity_prefs)
+
+    # Short intercity trip arriving same calendar night (23:30) still fails
+    short_trip = TripRoute(
+        origin=TripPoint(id="o1", name="TP.HCM", location=Location(lat=10.77, lng=106.70)),
+        destination=TripPoint(id="d1", name="Đà Lạt", location=Location(lat=11.94, lng=108.44)),
+        distance=TripDistance(distanceMeters=20_000, durationSeconds=1800, source="test"),
+    )
+    with pytest.raises(PlannerError) as short_exc:
+        _validate_day_window(intercity_prefs, trip=short_trip)
+    assert short_exc.value.code == "INVALID_DAY_WINDOW"
+
+
+@pytest.mark.asyncio
+async def test_afternoon_intercity_departure_starts_day2_at_8am():
+    depart = datetime(2026, 12, 3, 14, 0, tzinfo=VN)
+    day2 = datetime(2026, 12, 4, 7, 0, tzinfo=VN)
+    prefs = Preferences(
+        origin="TP.HCM", region="Đà Lạt",
+        startAt=depart, days=2, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="destination",
+        maxOneWayKm=350, budgetVnd=5_000_000, travelers=2, pace="balanced",
+    )
+    places = []
+    for i in range(1, 9):
+        p = _make_place(f"af{i}", f"Điểm chiều {i}", score=90 - i, day_start=depart, open_hour=7, close_hour=22)
+        p.openWindows.append(OpenWindow(
+            start=day2.replace(hour=7, minute=0, second=0, microsecond=0),
+            end=day2.replace(hour=22, minute=0, second=0, microsecond=0),
+        ))
+        places.append(p)
+    dest_id = "dest:dalat"
+    origin_id = "origin:hcm"
+    ids = [origin_id, dest_id, *[p.canonicalId for p in places]]
+    matrix = {
+        (a, b): RouteLeg(
+            fromPlaceId=a, toPlaceId=b, mode="DRIVE", departureTime=depart,
+            distanceMeters=35_000 if a == origin_id else 3500,
+            durationSeconds=3600 if a == origin_id else 600,
+            routeStatus="OK", source="test_routes",
+        )
+        for a in ids for b in ids if a != b
+    }
+    days, _, _, _ = await schedule(
+        places, prefs, set(), origin_id, _StaticRoutes(), matrix,
+        destination_id=dest_id, trip_arrival=depart + timedelta(seconds=3600),
+    )
+    assert len(days) == 2
+    assert days[0].date == "2026-12-03"
+    assert days[1].date == "2026-12-04"
+    assert days[1].stops[0].arriveAt.hour < 11
