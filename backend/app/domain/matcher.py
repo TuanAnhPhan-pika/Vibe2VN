@@ -58,9 +58,25 @@ def filter_avoided(candidates, avoid_names, locked, *, dietary_constraints=None)
             re.search(r"\b(hotel|khach san|homestay|nha nghi|hostel|motel|guest house|guesthouse)\b", name_plain)
             and not re.search(r"\b(cafe|coffee|ca phe|restaurant|nha hang|bar|pub|lounge|rooftop|spa|onsen|vegetarian|chay|resort)\b", name_plain)
         )
+        is_admin_or_office = place.canonicalId not in locked and place.dataStatus != "fixture" and (
+            bool(
+                re.search(
+                    r"\b(ubnd|uy ban|hoi dong nhan dan|hdnd|phong ban|van phong|tru so|co quan|so giao thong|so du lich|so tai chinh|so nong nghiep|cong an|chi cuc|cuc thue|kho bac|trung tam hanh chinh|trung tam xa|trung tam huyen|trung tam phuong|trung tam thi tran|nha van hoa xa|tram y te|buu dien)\b",
+                    name_plain,
+                )
+            )
+            or (
+                len([seg for seg in place.name.split(",") if seg.strip()]) >= 3
+                and not re.search(
+                    r"\b(quan|nha hang|bep|cafe|ca phe|coffee|cho|chua|den|thac|bai|bien|doi|nui|vuon|ho|khu du lich|bao tang|cong vien|farm|bar|pub|lounge|retreat|resort|homestay|san may|song lung|thao nguyen|mom|cay|tiem)\b",
+                    name_plain,
+                )
+            )
+        )
         category_avoided = (
             is_transport_agency
             or is_pure_lodging
+            or is_admin_or_office
             or (vegetarian and (kind in {"restaurant", "seafood"} or is_non_veg_food) and not is_veg_place)
             or (no_pork and kind in {"restaurant", "seafood"} and is_pork_food and not is_veg_place)
             or (avoid_seafood and (

@@ -415,3 +415,68 @@ def test_early_morning_activity_starts_day2_at_0530():
     assert day2_first.place.canonicalId == "goong:early1"
     assert day2_first.arriveAt.hour == 5 and day2_first.arriveAt.minute < 45
 
+
+def test_admin_filter_and_25km_meal_cap_and_missing_breakfast_warning():
+    from app.domain.matcher import filter_avoided
+    from app.domain.planner import schedule
+    from app.schemas import RouteLeg
+
+    start = datetime(2026, 12, 5, 8, 0, tzinfo=VN)
+    w = OpenWindow(start=start.replace(hour=7, minute=0), end=start.replace(hour=22, minute=0))
+
+    def _p(pid: str, name: str, cat: str = "tourism.attraction", tags: list[str] | None = None, score: float = 80.0) -> Place:
+        return Place(
+            canonicalId=pid, name=name, category=cat,
+            location=Location(lat=21.26, lng=104.46),
+            tags=tags or [], businessStatus="OPERATIONAL",
+            openingHoursQuality="CURRENT_NEXT_7_DAYS", openWindows=[w],
+            visitDurationMinutes=60, score=score, sources=[], dataStatus="live",
+        )
+
+    admin_candidates = [
+        _p("goong:a1", "UBND xã Tà Xùa"),
+        _p("goong:a2", "Văn phòng huyện Bắc Yên"),
+        _p("goong:a3", "Trung tâm xã Tà Xùa"),
+        _p("goong:a4", "Tà xùa, Bắc yên , Sơn La", cat="establishment"),
+        _p("goong:ok1", "Bếp Tấm", cat="catering.restaurant", tags=["food", "restaurant"]),
+        _p("goong:ok2", "Sống Lưng Khủng Long - điểm Săn Mây", tags=["explore"]),
+    ]
+    kept = filter_avoided(admin_candidates, [], set())
+    assert [p.canonicalId for p in kept] == ["goong:ok1", "goong:ok2"]
+
+    prefs = Preferences(
+        origin="Hà Nội", region="Tà Xùa", startAt=start, days=1,
+        tripEnd="destination", dayEndHour=22, travelMode="TWO_WHEELER",
+    )
+    spot = _p("goong:spot", "Sống Lưng Khủng Long", tags=["explore"], score=85.0)
+    far_rest = _p("goong:far", "QUÁN ĂN NAM PHONG", cat="catering.restaurant", tags=["food", "restaurant"], score=99.0)
+    near_rest = _p("goong:near", "Bếp Tấm", cat="catering.restaurant", tags=["food", "restaurant"], score=60.0)
+    evening_spot = _p("goong:ev", "Thảo nguyên Tà Xùa", tags=["explore"], score=75.0).model_copy(
+        update={"location": Location(lat=21.28, lng=104.48)}
+    )
+    all_ids = ["goong:origin", spot.canonicalId, far_rest.canonicalId, near_rest.canonicalId, evening_spot.canonicalId]
+    matrix = {}
+    for a in all_ids:
+        for b in all_ids:
+            if a == b:
+                continue
+            is_far = b == "goong:far" or a == "goong:far"
+            matrix[(a, b)] = RouteLeg(
+                fromPlaceId=a, toPlaceId=b, mode="TWO_WHEELER", departureTime=start,
+                distanceMeters=50_500 if is_far else 2_000,
+                durationSeconds=4500 if is_far else 300,
+                routeStatus="OK", source="goong_routes",
+            )
+
+    class FakeRoutes:
+        async def quote(self, origin_id, target_id, mode, departure):
+            return matrix[(origin_id, target_id)]
+
+    days, _, warnings, _ = asyncio.run(
+        schedule([spot, far_rest, near_rest, evening_spot], prefs, set(), "goong:origin", FakeRoutes(), matrix, destination_id="goong:origin")
+    )
+    scheduled_ids = [s.place.canonicalId for s in days[0].stops]
+    assert "goong:far" not in scheduled_ids
+    assert "goong:near" in scheduled_ids
+    assert any("ăn sáng" in w for w in warnings)
+

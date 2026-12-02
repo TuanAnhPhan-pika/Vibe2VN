@@ -581,6 +581,16 @@ async def schedule(
                 estimated = matrix.get((location, place.canonicalId))
                 if not usable_leg(estimated, prefs.travelMode):
                     continue
+                is_intra_region_leg = (location != origin_id) or (origin_id == end_id)
+                if (
+                    not required
+                    and place.dataStatus != "fixture"
+                    and kind in {"restaurant", "seafood", "cafe"}
+                    and is_intra_region_leg
+                    and estimated.distanceMeters is not None
+                    and estimated.distanceMeters > 25_000
+                ):
+                    continue
                 is_meal_venue = venue_kind(place) in {"restaurant", "seafood"}
                 raw_arrival = paced_current + timedelta(seconds=estimated.durationSeconds, minutes=BUFFER_MINUTES)
                 earliest_base = max(raw_arrival, morning_floor) if morning_floor is not None else raw_arrival
@@ -713,7 +723,14 @@ async def schedule(
                         time_adj -= 35.0
                     elif eff_arr_hour >= 18:
                         time_adj += 15.0
-                utility = place.score + coverage_bonus + time_adj - repeat_penalty - inbound_minutes * 0.15 - detour_minutes * 0.15 - 30 * overrun / prefs.budgetVnd
+                excess_penalty = 0.0
+                if place.dataStatus != "fixture" and ((location != origin_id) or (origin_id == end_id)):
+                    excess_in = max(0.0, inbound_minutes - 25.0)
+                    excess_detour = max(0.0, detour_minutes - 25.0)
+                    excess_penalty = excess_in * 0.8 + excess_detour * 0.8
+                    if venue_kind(place) in {"restaurant", "seafood", "cafe"}:
+                        excess_penalty += excess_in * 0.5
+                utility = place.score + coverage_bonus + time_adj - repeat_penalty - inbound_minutes * 0.15 - detour_minutes * 0.15 - excess_penalty - 30 * overrun / prefs.budgetVnd
                 # Try the earliest-closing required stop first, then compare optional stops by utility.
                 # If a timed required stop is still far in the future (>75m away), let earlier stops fit first
                 # as long as they won't make us miss the required stop's window.
@@ -1082,8 +1099,10 @@ async def schedule(
         warnings.append(f"Chỉ xếp được {len(days)}/{prefs.days} ngày; chưa đủ địa điểm khả thi để lấp các ngày còn lại.")
     if not skip_all_meals:
         is_veg_trip = any(k in item for item in dietary_tokens for k in ("vegetarian", "vegan", "an chay", "chay"))
+        empty_meal_days: set[int] = set()
         for day in days:
             if len(day.stops) >= 3 and not any(_is_meal_stop_for_warning(s.place, is_veg_trip) for s in day.stops):
+                empty_meal_days.add(day.day)
                 if is_veg_trip:
                     warnings.append(
                         f"Khu vực {prefs.region} hiện có ít quán thuần chay có giờ mở cửa xác minh trên bản đồ nên Ngày {day.day} chưa xếp được quán ăn; bạn có thể kiểm tra thêm quán chay gần nơi lưu trú."
@@ -1092,6 +1111,21 @@ async def schedule(
                     warnings.append(
                         f"Ngày {day.day} chưa tìm được quán ăn phù hợp khung giờ mở cửa tại {prefs.region}; bạn có thể bổ sung quán ăn yêu thích vào điểm bắt buộc."
                     )
+        skip_bf_trip = "skip_breakfast" in dietary_tokens or "bo an sang" in plain(prefs.wishes) or "khong an sang" in plain(prefs.wishes)
+        sessions_trip = set(prefs.activeSessions or ["morning", "afternoon", "evening"])
+        if not skip_bf_trip and "morning" in sessions_trip:
+            missing_bf_days = [
+                day.day for day in days
+                if day.day not in empty_meal_days
+                and len(day.stops) >= 3
+                and day.stops[0].arriveAt.hour < 10
+                and not _has_meal_in_window(day.stops, 5.0, 10.5)
+            ]
+            if missing_bf_days:
+                day_labels = ", ".join(str(d) for d in missing_bf_days)
+                warnings.append(
+                    f"Ngày {day_labels}: ăn sáng tại khách sạn/homestay hoặc ăn các quán quanh khu lưu trú."
+                )
     for place in remaining.values():
         if not place.openWindows:
             reason = ("không có khung giờ mở cửa phù hợp trong ngày đi"
