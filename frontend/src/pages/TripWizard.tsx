@@ -235,7 +235,7 @@ export default function TripWizard() {
     if (!ready(prefs)) { setError(new ApiError('Hãy điền đầy đủ thông tin chuyến đi rồi thử lại.')); return }
     const normalizedPrefs: PreferenceValues = {
       ...prefs,
-      maxOneWayKm: prefs.maxOneWayKm ?? routeRange.suggestions[0] ?? 1500,
+      maxOneWayKm: prefs.maxOneWayKm ?? maxRoadKm,
       transport: prefs.travelMode !== 'WALK' ? (prefs.transport ?? { method: 'self' }) : null,
     }
     void run(async signal => {

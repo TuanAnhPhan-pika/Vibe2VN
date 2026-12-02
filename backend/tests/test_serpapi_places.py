@@ -723,3 +723,76 @@ def test_goong_request_fails_fast_when_keys_cooled_down(monkeypatch):
         assert called is False
     finally:
         mark_healthy("goong", "test-goong-key")
+
+
+def test_goong_request_sticks_to_active_pair_and_promotes_on_exhaustion(monkeypatch):
+    import asyncio
+    from collections import Counter
+    from app.config import Settings
+    from app.errors import PlannerError
+    from app.providers.goong_places import goong_request
+    from app.providers.http import ProviderHTTP
+    from app.providers.key_health import is_cooled_down, mark_healthy
+
+    keys = ["k1-active-test", "k2-active-test", "k3-backup-test", "k4-backup-test"]
+    for k in keys:
+        mark_healthy("goong", k)
+    http = ProviderHTTP(Settings(demo_provider=False, goong_api_key=",".join(keys)))
+    used = Counter()
+    exhaust_k1 = False
+
+    async def _fake_req(method, url, *, retry_rate_limited=True, max_attempts=3, **kwargs):
+        key = kwargs["params"]["api_key"]
+        used[key] += 1
+        await asyncio.sleep(0.02)
+        if exhaust_k1 and key == "k1-active-test":
+            raise PlannerError("PROVIDER_ERROR", "429", 502, [{"provider": "Goong", "upstreamStatus": 429, "rateLimitRemaining": "0"}])
+        return {"status": "OK"}
+
+    monkeypatch.setattr(http, "request", _fake_req)
+    try:
+        async def _run():
+            nonlocal exhaust_k1
+            try:
+                await asyncio.gather(*(goong_request(http, "/Direction", {"origin": "1,1", "destination": "2,2"}) for _ in range(6)))
+                assert used["k1-active-test"] > 0 and used["k2-active-test"] > 0
+                assert used["k3-backup-test"] == 0 and used["k4-backup-test"] == 0
+
+                exhaust_k1 = True
+                used.clear()
+                await asyncio.gather(*(goong_request(http, "/Direction", {"origin": "1,1", "destination": "2,2"}) for _ in range(6)))
+                assert is_cooled_down("goong", "k1-active-test")
+                assert used["k2-active-test"] > 0 and used["k3-backup-test"] > 0
+                assert used["k4-backup-test"] == 0
+            finally:
+                await http.close()
+
+        asyncio.run(_run())
+    finally:
+        for k in keys:
+            mark_healthy("goong", k)
+
+
+def test_chat_llm_allows_same_city_destination(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app.config import Settings
+    from app.schemas import ChatDraft, ChatRequest
+    from app.services import chat_llm
+
+    req = ChatRequest(
+        message="tp hcm",
+        field="region",
+        draft=ChatDraft(origin="Sài Gòn"),
+    )
+    fake_llm = {
+        "inScope": True,
+        "draftPatch": {"region": None},
+        "reply": "TP.HCM là nơi bạn xuất phát rồi. Bạn muốn đi đâu chơi?",
+        "suggestions": ["Đà Lạt", "Vũng Tàu"],
+    }
+    monkeypatch.setattr(chat_llm, "_call_chat_llm", AsyncMock(return_value=fake_llm))
+    res = asyncio.run(chat_llm.chat_with_llm(req, Settings(demo_provider=False, chat_provider="groq", groq_api_key="test-key")))
+    assert res["draft"]["region"] == "tp hcm"
+    assert res["nextField"] == "startAt"
+    assert "nơi bạn xuất phát rồi" not in res["reply"]

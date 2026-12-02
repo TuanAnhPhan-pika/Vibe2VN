@@ -187,13 +187,16 @@ class GoongRoutesProvider:
                     _MATRIX_CACHE[(scope, src, targets[j], mode)] = (leg.distanceMeters, leg.durationSeconds)
                     _MATRIX_CACHE.setdefault((scope, targets[j], src, mode), (leg.distanceMeters, leg.durationSeconds))
 
+        batches: list[tuple[str, list[str]]] = []
         for src in source_ids:
             uncached_targets = [
                 b for b in target_ids
                 if src != b and matrix[src, b].routeStatus != "OK"
             ]
             for start in range(0, len(uncached_targets), 25):
-                await _query_batch(src, uncached_targets[start:start + 25])
+                batches.append((src, uncached_targets[start:start + 25]))
+        if batches:
+            await asyncio.gather(*(_query_batch(src, batch) for src, batch in batches))
         return matrix
 
     async def quote(self, origin: str, destination: str, mode: str, departure: datetime) -> RouteLeg:

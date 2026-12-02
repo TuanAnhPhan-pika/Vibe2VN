@@ -176,13 +176,12 @@ _AUTOCOMPLETE_CACHE: dict[tuple[str, str, str], dict] = {}
 _DETAIL_CACHE: dict[tuple[str, str], dict] = {}
 _LOCATION_CACHE: dict[tuple[str, str], Location] = {}
 _GOONG_KEY_LAST_AT: dict[str, float] = {}
-_GOONG_GLOBAL_LAST_AT: float = 0.0
 _GOONG_RR_INDEX: int = 0
 
 
 async def goong_request(http, path: str, params: dict) -> dict:
     import time
-    global _GOONG_RR_INDEX, _GOONG_GLOBAL_LAST_AT
+    global _GOONG_RR_INDEX
     keys = getattr(http.settings, "goong_api_keys", None) or (
         [k] if (k := getattr(http.settings, "goong_api_key", "")) else []
     )
@@ -198,63 +197,81 @@ async def goong_request(http, path: str, params: dict) -> dict:
         )
     sem = getattr(http, "_goong_sem", None)
     if sem is None:
-        sem = asyncio.Semaphore(1 if is_live else 2)
+        sem = asyncio.Semaphore(min(2, max(1, len(keys))) if is_live else 2)
         try:
             setattr(http, "_goong_sem", sem)
         except AttributeError:
             pass
-    ordered = ordered_keys("goong", keys) if is_live else keys
-    if is_live and len(ordered) > 1:
-        shift = _GOONG_RR_INDEX % len(ordered)
-        _GOONG_RR_INDEX += 1
-        ordered = ordered[shift:] + ordered[:shift]
+    key_locks: dict[str, asyncio.Lock] = getattr(http, "_goong_key_locks", None)
+    if key_locks is None:
+        key_locks = {}
+        try:
+            setattr(http, "_goong_key_locks", key_locks)
+        except AttributeError:
+            pass
+
     last_error: PlannerError | None = None
-    retries = 0
     async with sem:
-        if is_live:
-            ordered = [k for k in ordered if not is_cooled_down("goong", k)]
-            if not ordered:
-                raise PlannerError(
-                    "PROVIDER_ERROR",
-                    "Goong đang giới hạn lượt gọi (HTTP 429). Hãy chờ rồi thử lại hoặc kiểm tra hạn mức.",
-                    502,
-                    [{"provider": "Goong", "upstreamStatus": 429}],
-                )
-        idx = 0
-        while idx < len(ordered):
-            key = ordered[idx]
+        tried: set[str] = set()
+        while True:
             if is_live:
-                now_mono = time.monotonic()
-                wait_key = 0.42 - (now_mono - _GOONG_KEY_LAST_AT.get(key, 0.0))
-                wait_global = 0.35 - (now_mono - _GOONG_GLOBAL_LAST_AT)
-                wait = max(wait_key, wait_global)
-                if wait > 0:
-                    await asyncio.sleep(wait)
-                stamp = time.monotonic()
-                _GOONG_KEY_LAST_AT[key] = stamp
-                _GOONG_GLOBAL_LAST_AT = stamp
+                healthy = [k for k in keys if not is_cooled_down("goong", k) and k not in tried]
+                if not healthy:
+                    raise last_error or PlannerError(
+                        "PROVIDER_ERROR",
+                        "Goong đang giới hạn lượt gọi (HTTP 429). Hãy chờ rồi thử lại hoặc kiểm tra hạn mức.",
+                        502,
+                        [{"provider": "Goong", "upstreamStatus": 429}],
+                    )
+                active_pair = healthy[:2]
+                free = [
+                    k for k in active_pair
+                    if not key_locks.setdefault(k, asyncio.Lock()).locked()
+                ]
+                if free:
+                    key = free[_GOONG_RR_INDEX % len(free)]
+                else:
+                    key = active_pair[_GOONG_RR_INDEX % len(active_pair)]
+                _GOONG_RR_INDEX += 1
+            else:
+                untried = [k for k in keys if k not in tried]
+                if not untried:
+                    raise last_error or PlannerError("PROVIDER_ERROR", "Goong không phản hồi.", 502)
+                key = untried[0]
+            tried.add(key)
             try:
-                res = await http.request(
-                    "GET", API + path, retry_rate_limited=False, params={**params, "api_key": key},
-                )
+                if is_live:
+                    async with key_locks.setdefault(key, asyncio.Lock()):
+                        wait_key = 0.28 - (time.monotonic() - _GOONG_KEY_LAST_AT.get(key, 0.0))
+                        if wait_key > 0:
+                            await asyncio.sleep(wait_key)
+                        _GOONG_KEY_LAST_AT[key] = time.monotonic()
+                        res = await http.request(
+                            "GET", API + path, retry_rate_limited=False, params={**params, "api_key": key},
+                        )
+                else:
+                    res = await http.request(
+                        "GET", API + path, retry_rate_limited=False, params={**params, "api_key": key},
+                    )
                 if is_live:
                     mark_healthy("goong", key)
                 return res
             except PlannerError as exc:
                 last_error = exc
-                status = exc.details[0].get("upstreamStatus") if exc.details else None
+                detail = exc.details[0] if exc.details else {}
+                status = detail.get("upstreamStatus")
+                rem = str(detail.get("rateLimitRemaining", "")).strip()
                 if is_live and status in (401, 403, 429):
-                    cooldown = 900.0 if status in (401, 403) else 30.0
+                    if status in (401, 403):
+                        cooldown = 900.0
+                    elif rem == "0":
+                        cooldown = 3600.0
+                    else:
+                        cooldown = 15.0
                     mark_cooldown("goong", key, cooldown)
-                if status in (401, 403, 429, 500, 502, 503) and idx + 1 < len(ordered):
-                    idx += 1
-                    continue
-                if is_live and retries < 1 and status in (429, 502, 503):
-                    retries += 1
-                    await asyncio.sleep(1.0)
+                if status in (401, 403, 429, 500, 502, 503):
                     continue
                 raise
-    raise last_error or PlannerError("PROVIDER_ERROR", "Goong không phản hồi.", 502)
 
 
 _EXTERNAL_PLACE_CACHE: dict[str, Place] = {}

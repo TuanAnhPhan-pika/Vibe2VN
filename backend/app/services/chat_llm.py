@@ -175,6 +175,7 @@ def _build_prompt(request: ChatRequest) -> str:
         "Lưu ý: các câu ngắn chỉnh điều kiện chuyến đi như 'từ Hà Nội', 'đổi sang ô tô', '3 ngày', '2 triệu' LUÔN là inScope=true.\n"
         "2. Nếu liên quan du lịch (inScope=true): trích xuất mọi thông tin có trong câu nói vào draftPatch "
         "(chỉ điền trường có căn cứ rõ, giữ null cho trường chưa nói). "
+        "Người dùng HOÀN TOÀN CÓ THỂ đi chơi nội đô / staycation ngay tại chính tỉnh/thành xuất phát (vd origin='TP.HCM' và đi chơi 'TP.HCM'/'Sài Gòn', hoặc Hà Nội đi chơi Hà Nội). Khi Field đang hỏi là 'region' mà người dùng nhập tên thành phố trùng origin (hoặc nói 'đi loanh quanh đây'/'ở lại Sài Gòn'), BẮT BUỘC điền vào draftPatch.region và xác nhận vui vẻ, TUYỆT ĐỐI KHÔNG từ chối hay nói 'là nơi bạn xuất phát rồi'. "
         "TUYỆT ĐỐI KHÔNG tự điền startAt bằng thời điểm hiện tại nếu người dùng chưa nói ngày/giờ khởi hành — giữ startAt=null. "
         "Chú ý: 'củ'/'tr'/'triệu' -> VND (vd 5 củ = 5000000); 'cuối tuần'/'ngày mai'/'30-11' -> ISO +07:00; "
         "'tự túc' -> self, 'thuê xe' -> rental, 'đặt xe' -> booked; "
@@ -343,6 +344,8 @@ def _detect_llm_extraction_gaps(request: ChatRequest, llm_draft: ChatDraft) -> l
     missing = sorted(regex_new - llm_new)
     if not missing:
         return []
+    if request.field and request.field in missing and not llm_new:
+        return missing
     if len(regex_new) >= 3 and len(llm_new) <= 1:
         return missing
     if len(missing) >= 2:
@@ -601,7 +604,7 @@ def _build_llm_replan_action(raw_action: dict | None, draft: ChatDraft) -> dict 
             prefs = Preferences.model_validate({
                 **draft.model_dump(),
                 "tripEnd": draft.tripEnd or "destination",
-                "maxOneWayKm": draft.maxOneWayKm if draft.maxOneWayKm is not None else 1500,
+                "maxOneWayKm": draft.maxOneWayKm if draft.maxOneWayKm is not None else MAX_ROAD_KM,
             })
             return {"action": "update_preferences", "preferences": prefs.model_dump(mode="json")}
         except Exception:
@@ -682,6 +685,23 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
                         limit_notes = retry_limits
                 except Exception:
                     pass
+    if (
+        not request.hasPlan
+        and request.field in ("origin", "region")
+        and getattr(draft, request.field) is None
+        and "?" not in request.message
+        and len(request.message.split()) <= 8
+    ):
+        try:
+            regex_res = chat(request.model_copy(deep=True))
+            regex_val = (regex_res.get("draft") or {}).get(request.field)
+            if isinstance(regex_val, str) and regex_val.strip():
+                setattr(draft, request.field, regex_val.strip())
+                if request.field == "region" and not draft.tripEnd:
+                    draft.tripEnd = "destination" if (draft.days or 1) > 1 or plain(draft.origin or "") != plain(regex_val) else "origin"
+                llm_result = {**llm_result, "reply": ""}
+        except Exception:
+            pass
     limit_prefix = (" ".join(dict.fromkeys(limit_notes)) + "\n\n") if limit_notes else ""
 
     if request.hasPlan:
@@ -764,7 +784,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         }
 
     if draft.maxOneWayKm is None:
-        draft.maxOneWayKm = 1500
+        draft.maxOneWayKm = MAX_ROAD_KM
     try:
         Preferences.model_validate({**draft.model_dump(), "tripEnd": draft.tripEnd or "destination"})
     except Exception:

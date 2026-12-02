@@ -26,7 +26,7 @@ def test_chat_collects_and_validates_fields():
         draft = data['draft']
     assert data['readyToPlan'] and draft['budgetVnd'] == 1500000
     assert draft['startAt'].endswith('+07:00')
-    assert draft['maxOneWayKm'] == 1500
+    assert draft['maxOneWayKm'] == 3000
     invalid = client.post('/api/chat', json={'message': '8 ngày', 'draft': {}, 'field': 'days'}).json()
     assert invalid['draft']['days'] is None
 

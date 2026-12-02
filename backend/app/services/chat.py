@@ -1,7 +1,7 @@
 import re
 from datetime import datetime, timedelta
 from app.services.intent_parser import plain
-from app.schemas import ChatDraft, MustVisitTiming, PartyComposition, Preferences, Transport
+from app.schemas import MAX_ROAD_KM, ChatDraft, MustVisitTiming, PartyComposition, Preferences, Transport
 from app.timezones import VN
 
 QUESTIONS = {
@@ -603,7 +603,7 @@ def chat(request):
             "readyToPlan": False,
         }
     if draft.maxOneWayKm is None:
-        draft.maxOneWayKm = 1500
+        draft.maxOneWayKm = MAX_ROAD_KM
     Preferences.model_validate({**draft.model_dump(), "tripEnd": draft.tripEnd or "destination"})
     diet_norm = {plain(d) for d in (draft.dietaryConstraints or [])}
     skip_or_veg = "skip_all_meals" in diet_norm or "vegetarian" in diet_norm

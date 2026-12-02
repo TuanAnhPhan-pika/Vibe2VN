@@ -57,7 +57,10 @@ class ProviderHTTP:
                             message = f"{provider} từ chối quyền truy cập (HTTP {status}). Hãy kiểm tra key và quyền API."
                         else:
                             message = f"{provider} từ chối yêu cầu (HTTP {status})."
-                        raise PlannerError("PROVIDER_ERROR", message, 502, [{"provider": provider, "upstreamStatus": status}])
+                        detail = {"provider": provider, "upstreamStatus": status}
+                        if (rem := response.headers.get("x-ratelimit-remaining")) is not None:
+                            detail["rateLimitRemaining"] = rem
+                        raise PlannerError("PROVIDER_ERROR", message, 502, [detail])
                     return response.json()
                 except (httpx.RequestError, ValueError) as exc:
                     if attempt + 1 == attempts:

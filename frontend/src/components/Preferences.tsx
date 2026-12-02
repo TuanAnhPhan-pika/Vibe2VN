@@ -30,11 +30,11 @@ export function Preferences({ value, onSave, disabled }: Props) {
       }} /></label>
   function submit() {
     if (!Object.values(draft.weights).some(Boolean)) { setError('Chọn ít nhất một trọng số lớn hơn 0.'); return }
-    if (range.minimum !== null && draft.maxOneWayKm !== null && draft.maxOneWayKm < range.minimum) {
+    if (range.minimum !== null && draft.maxOneWayKm !== null && draft.maxOneWayKm !== maxRoadKm && draft.maxOneWayKm < range.minimum) {
       setError(`Giới hạn phải từ ${km(Math.ceil(range.minimum * 10) / 10)} km trở lên.`)
       return
     }
-    const resolvedMaxKm = draft.maxOneWayKm ?? Math.min(maxRoadKm, Math.max(1500, range.minimum ? Math.ceil(range.minimum + 50) : 1500))
+    const resolvedMaxKm = draft.maxOneWayKm ?? maxRoadKm
     onSave({
       ...draft,
       origin: draft.origin?.trim() || null,
@@ -75,7 +75,7 @@ export function Preferences({ value, onSave, disabled }: Props) {
       {number('days', 'Số ngày', 1, 7)}{number('travelers', 'Số người', 1, 20)}
       <div className="wide road-limit">
         <label>Giới hạn đường một chiều (km, tùy chọn)<input type="number" min={Math.max(0.1, range.minimum ?? 0)} max={maxRoadKm} step="any"
-          placeholder="Tự động (1500 km)" value={draft.maxOneWayKm ?? ''} onChange={e => set('maxOneWayKm', e.target.value === '' ? null : e.target.valueAsNumber)} /></label>
+          placeholder="Tự động (tối đa 3000 km)" value={draft.maxOneWayKm == null || draft.maxOneWayKm === maxRoadKm ? '' : draft.maxOneWayKm} onChange={e => set('maxOneWayKm', e.target.value === '' ? null : e.target.valueAsNumber)} /></label>
         <p className="muted" aria-live="polite">{range.pending ? 'Đang đo tuyến đường đến đích…' : range.error || (range.minimum === null
           ? 'Chọn điểm xuất phát, điểm đến và phương tiện để đo tuyến.'
           : `Tuyến trực tiếp ${km(range.minimum)} km · khoảng ${Math.ceil(range.distance!.durationSeconds / 60)} phút${range.distance?.source === 'fixture' ? ' · MOCK' : ''}.`)}</p>
