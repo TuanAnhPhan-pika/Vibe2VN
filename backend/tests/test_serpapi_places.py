@@ -555,7 +555,7 @@ def test_serper_build_discover_queries_includes_breakfast_within_ceiling():
         confidence=0.9,
     )
     queries = serper._build_discover_queries(dna, ["explore", "food"], prefs, query_limit=6)
-    assert "quán ăn sáng phở bún ngon" in queries
+    assert "quán ăn sáng đặc sản ngon" in queries
     assert len(queries) <= 8
 
 

@@ -149,6 +149,13 @@ def _is_obvious_off_topic(message: str) -> bool:
 
 def _allow_llm_call(client_ip: str) -> bool:
     now = time.monotonic()
+    if len(_RATE_BUCKETS) > 500:
+        stale_ips = [
+            ip for ip, b in _RATE_BUCKETS.items()
+            if not b or now - b[-1] > _RATE_WINDOW_SECONDS
+        ]
+        for ip in stale_ips:
+            _RATE_BUCKETS.pop(ip, None)
     bucket = _RATE_BUCKETS.setdefault(client_ip or "local", deque())
     while bucket and now - bucket[0] > _RATE_WINDOW_SECONDS:
         bucket.popleft()
@@ -364,7 +371,7 @@ _MUST_VISIT_INTENT_RE = re.compile(
 )
 
 _DAY_END_CLAUSE_RE = re.compile(
-    r"\b(?:di\s+toi|choi\s+toi|toi|den|ket\s+thuc(?:\s+ngay)?(?:\s+luc)?)\s+\d{1,2}\s*(?::|h|gio)\s*(?:\d{2})?\b"
+    r"\b(?:di\s+toi|choi\s+toi|toi|den|ket\s+thuc(?:\s+ngay)?(?:\s+luc)?)\s+\d{1,2}\s*(?::|h|g|gio)\s*(?:\d{2})?\b"
 )
 _START_DATE_CUE_RE = re.compile(
     r"\b\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?\b"
@@ -372,8 +379,8 @@ _START_DATE_CUE_RE = re.compile(
     r"|\bngay\s+\d{1,2}\b"
     r"|\b(hom nay|ngay mai|ngay kia|ngay mot|cuoi tuan|tuan sau|tuan toi|thang sau|thang toi|"
     r"thu\s*[2-7]|thu\s+(?:hai|ba|tu|nam|sau|bay)|chu nhat|"
-    r"sang nay|trua nay|chieu nay|toi nay|dem nay|sang mai|trua mai|chieu mai|toi mai|dem mai)\b"
-    r"|\b(?:khoi hanh|xuat phat|bat dau|di luc)\s+(?:luc\s+)?\d{1,2}\s*(?::|h|gio)\b"
+    r"(?:sang|trua|chieu|toi|dem)\s+(?:nay|mai|mot|kia))\b"
+    r"|\b(?:khoi hanh|xuat phat|bat dau|di luc)\s+(?:luc\s+)?\d{1,2}\s*(?::|h|g|gio)\b"
 )
 
 
@@ -386,7 +393,7 @@ def _has_start_date_cue(message: str) -> bool:
 
 
 def _merge_patch(
-    base_draft: ChatDraft, patch: dict, *, message: str = "", limit_notes: list[str] | None = None,
+    base_draft: ChatDraft, patch: dict, *, message: str = "", active_field: str | None = None, limit_notes: list[str] | None = None,
 ) -> ChatDraft:
     data = base_draft.model_dump()
     if not isinstance(patch, dict):
@@ -403,7 +410,7 @@ def _merge_patch(
                 if not val:
                     continue
             elif key == "startAt":
-                if message and not _has_start_date_cue(message):
+                if message and active_field != "startAt" and not _has_start_date_cue(message):
                     continue
                 try:
                     val = parse_date(str(val).strip())
@@ -665,8 +672,12 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         }
 
     limit_notes: list[str] = []
+    active_field = request.field or next_field(request.draft)
     try:
-        draft = _merge_patch(request.draft, llm_result.get("draftPatch") or {}, message=request.message, limit_notes=limit_notes)
+        draft = _merge_patch(
+            request.draft, llm_result.get("draftPatch") or {},
+            message=request.message, active_field=active_field, limit_notes=limit_notes,
+        )
     except Exception:
         return chat(request)
     if not request.hasPlan:
@@ -686,7 +697,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
                     retry_limits: list[str] = []
                     retry_draft = _merge_patch(
                         request.draft, retry_result.get("draftPatch") or {},
-                        message=request.message, limit_notes=retry_limits,
+                        message=request.message, active_field=active_field, limit_notes=retry_limits,
                     )
                     if len(_filled_tracked_fields(retry_draft, request.draft)) > len(_filled_tracked_fields(draft, request.draft)):
                         draft = retry_draft

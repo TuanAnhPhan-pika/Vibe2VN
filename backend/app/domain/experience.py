@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from app.services.intent_parser import plain
+from app.services.intent_parser import plain, strip_negated_clauses
 
 _TAXONOMY_PATH = Path(__file__).resolve().with_name("experience_taxonomy.json")
 
@@ -185,6 +185,48 @@ def venue_kind(place):
     if category.startswith(("catering.restaurant", "restaurant")) or "food" in tags:
         return "restaurant"
     return None
+
+
+_NON_FOOD_PHO_RE = re.compile(r"\b(pho co|pho di bo|pho dem|pho tay|thanh pho|khu pho)\b")
+DISH_FAMILY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("pho", re.compile(r"\bpho\b")),
+    ("bun_cha_ca", re.compile(r"\b(bun cha ca|bun ca)\b")),
+    ("bun", re.compile(r"\bbun\b")),
+    ("banh_mi", re.compile(r"\bbanh mi\b")),
+    ("banh_cuon", re.compile(r"\b(banh cuon|banh uot|banh beo|banh xeo|banh can|banh khot|banh canh)\b")),
+    ("hu_tieu_mi", re.compile(r"\b(hu tieu|mi quang|my quang|cao lau|mi van than)\b")),
+    ("com", re.compile(r"\b(com tam|com ga|com nieu|com suon|com hen|com binh dan|com gia dinh)\b")),
+    ("chao_xoi", re.compile(r"\b(chao|xoi)\b")),
+    ("lau", re.compile(r"\blau\b")),
+    ("nuong_bbq", re.compile(r"\b(nuong|bbq)\b")),
+    ("hai_san", re.compile(r"\b(hai san|seafood|oc|cua|ghe)\b")),
+    ("dimsum", re.compile(r"\b(dimsum|dim sum|ha cao)\b")),
+)
+_CORE_DISH_CAFE_GUARD_RE = re.compile(
+    r"\b(bun|pho|mi quang|my quang|cao lau|hu tieu|banh canh|banh khot|banh xeo|com tam)\b"
+)
+
+
+def dish_family(place) -> str | None:
+    kind = venue_kind(place)
+    cleaned = _NON_FOOD_PHO_RE.sub(" ", plain(getattr(place, "name", "") or ""))
+    if kind not in {"restaurant", "seafood", None}:
+        if not (kind == "cafe" and _CORE_DISH_CAFE_GUARD_RE.search(cleaned)):
+            return None
+    for family, pattern in DISH_FAMILY_PATTERNS:
+        if pattern.search(cleaned):
+            return family
+    return None
+
+
+def user_requested_dish(family: str, wishes_plain: str) -> bool:
+    if not family or not wishes_plain:
+        return False
+    positive = _NON_FOOD_PHO_RE.sub(" ", strip_negated_clauses(wishes_plain))
+    for key, pattern in DISH_FAMILY_PATTERNS:
+        if key == family:
+            return bool(pattern.search(positive))
+    return False
 
 
 @dataclass(frozen=True)

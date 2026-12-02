@@ -39,40 +39,53 @@ async def request_groq_json(parts, http, schema, instructions, *, timeout=18, ma
         ordered = ordered[shift:] + ordered[:shift]
 
     last_error: PlannerError | None = None
+    model_name = http.settings.groq_model
+    supports_reasoning = any(tok in model_name.lower() for tok in ("qwen", "gpt-oss"))
     for key in ordered:
-        try:
-            response = await http.request(
-                "POST", GROQ_COMPLETIONS,
-                headers={"Authorization": f"Bearer {key}"},
-                retry_rate_limited=False, timeout=timeout,
-                json={
-                    "model": http.settings.groq_model, "reasoning_effort": "none",
-                    "response_format": {"type": "json_schema", "json_schema": {
-                        "name": "video_analysis", "strict": True, "schema": {**schema, "additionalProperties": False},
-                    }},
-                    "max_completion_tokens": max_tokens,
-                    "messages": [
-                        {"role": "system", "content": instructions},
-                        {"role": "user", "content": content},
-                    ],
-                },
-            )
-            if is_live and key:
-                mark_healthy("groq", key)
-            choices = response.get("choices") or []
-            if choices and choices[0].get("finish_reason") == "stop":
-                text = choices[0].get("message", {}).get("content")
-                if isinstance(text, str) and text.strip():
-                    return text
-            last_error = PlannerError("AI_OUTPUT_INVALID", "Groq chưa trả được kết quả phân tích hợp lệ.", 502)
-        except PlannerError as exc:
-            last_error = exc
-            status = exc.details[0].get("upstreamStatus") if exc.details else None
-            if is_live and key and status in (401, 403, 429, 503):
-                mark_cooldown("groq", key, 900.0 if status in (401, 403) else 45.0)
-            if status in (401, 403, 429, 500, 502, 503) or exc.code == "PROVIDER_UNAVAILABLE":
-                continue
-            raise
+        use_reasoning = supports_reasoning
+        while True:
+            payload = {
+                "model": model_name,
+                "response_format": {"type": "json_schema", "json_schema": {
+                    "name": "video_analysis", "strict": True, "schema": {**schema, "additionalProperties": False},
+                }},
+                "max_completion_tokens": max_tokens,
+                "messages": [
+                    {"role": "system", "content": instructions},
+                    {"role": "user", "content": content},
+                ],
+            }
+            if use_reasoning:
+                payload["reasoning_effort"] = "none"
+            try:
+                kwargs = {"max_attempts": 1} if is_live else {}
+                response = await http.request(
+                    "POST", GROQ_COMPLETIONS,
+                    headers={"Authorization": f"Bearer {key}"},
+                    retry_rate_limited=False, timeout=timeout,
+                    json=payload,
+                    **kwargs,
+                )
+                if is_live and key:
+                    mark_healthy("groq", key)
+                choices = response.get("choices") or []
+                if choices and choices[0].get("finish_reason") == "stop":
+                    text = choices[0].get("message", {}).get("content")
+                    if isinstance(text, str) and text.strip():
+                        return text
+                last_error = PlannerError("AI_OUTPUT_INVALID", "Groq chưa trả được kết quả phân tích hợp lệ.", 502)
+                break
+            except PlannerError as exc:
+                last_error = exc
+                status = exc.details[0].get("upstreamStatus") if exc.details else None
+                if status == 400 and use_reasoning:
+                    use_reasoning = False
+                    continue
+                if is_live and key and status in (401, 403, 429, 503):
+                    mark_cooldown("groq", key, 900.0 if status in (401, 403) else 45.0)
+                if status in (401, 403, 429, 500, 502, 503) or exc.code == "PROVIDER_UNAVAILABLE":
+                    break
+                raise
     raise last_error or PlannerError("AI_OUTPUT_INVALID", "Groq chưa trả được kết quả phân tích hợp lệ.", 502)
 
 

@@ -3,6 +3,7 @@ import math
 from datetime import datetime
 
 from app.errors import PlannerError
+from app.providers.cache import BoundedTTLCache
 from app.providers.goong_places import goong_request
 from app.schemas import Location, RouteLeg
 from app.timezones import VN
@@ -10,8 +11,8 @@ from app.timezones import VN
 MODES = {"DRIVE": "car", "TWO_WHEELER": "bike", "WALK": "bike"}
 WALK_MAX_LEG_METERS = 15_000
 WALK_SPEED_MPS = 1.25  # 4.5 km/h
-_MATRIX_CACHE: dict[tuple[str, str, str, str], tuple[int, float]] = {}
-_QUOTE_CACHE: dict[tuple[str, str, str, str], RouteLeg] = {}
+_MATRIX_CACHE = BoundedTTLCache(maxsize=1024, ttl_seconds=1800)
+_QUOTE_CACHE = BoundedTTLCache(maxsize=1024, ttl_seconds=1800)
 
 
 def _haversine_road_estimate(a: Location, b: Location, mode: str = "DRIVE") -> tuple[int, float]:

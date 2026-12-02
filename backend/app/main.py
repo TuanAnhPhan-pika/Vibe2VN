@@ -1,6 +1,7 @@
 import asyncio
 import hmac
 import logging
+import weakref
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path as FilePath
@@ -14,6 +15,7 @@ from app.config import Settings, get_settings
 from app.domain.geo_filter import require_maps, validate_place_id
 from app.domain.replan import replan
 from app.errors import PlannerError
+from app.providers.cache import BoundedTTLCache
 from app.providers.foody import FoodyProvider
 from app.schemas import (
     ChatRequest, EnrichRequest, ExperienceDNA, MatrixRequest, MatrixResult, Photo, PhotoResult, Place,
@@ -28,7 +30,33 @@ from app.services.video_understanding import understand_video
 from app.timezones import VN
 
 settings = get_settings()
-pipeline_slots = asyncio.Semaphore(3)
+_PIPELINE_SLOTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _get_pipeline_slots() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _PIPELINE_SLOTS.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(3)
+        _PIPELINE_SLOTS[loop] = sem
+    return sem
+
+
+@asynccontextmanager
+async def _acquire_pipeline_slot(timeout: float = 15.0):
+    sem = _get_pipeline_slots()
+    try:
+        await asyncio.wait_for(sem.acquire(), timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        raise PlannerError(
+            "SERVER_BUSY",
+            "Hệ thống đang xử lý nhiều yêu cầu. Hãy thử lại sau vài giây.",
+            503,
+        ) from exc
+    try:
+        yield
+    finally:
+        sem.release()
 
 
 @asynccontextmanager
@@ -163,11 +191,18 @@ async def chat_message(request: ChatRequest, raw_request: Request):
 
 @app.post("/api/trips/distance", response_model=TripDistance, tags=["Trips"])
 async def trip_distance(request: TripDistanceRequest):
-    async with pipeline_slots:
+    async with _acquire_pipeline_slot():
         pipeline = Pipeline(settings)
         try:
             prefs = Preferences(**request.model_dump(), startAt=datetime.now(VN))
-            return (await pipeline.geo.resolve_trip(prefs, require_road_distance=True)).distance
+            return (
+                await asyncio.wait_for(
+                    pipeline.geo.resolve_trip(prefs, require_road_distance=True),
+                    timeout=30,
+                )
+            ).distance
+        except asyncio.TimeoutError as exc:
+            raise PlannerError("PIPELINE_TIMEOUT", "Tính khoảng cách quá thời gian cho phép.", 504) from exc
         finally:
             await pipeline.close()
 
@@ -178,7 +213,9 @@ async def analyze_video(
     videoUrl: str | None = Form(None, max_length=2048),
     useDemoVideo: bool = Form(False),
 ):
-    async with pipeline_slots:
+    if video is None and not (videoUrl and videoUrl.strip()) and not useDemoVideo:
+        raise PlannerError("VIDEO_REQUIRED", "Cần gửi tệp video hoặc đường dẫn video để phân tích.", 422)
+    async with _acquire_pipeline_slot():
         pipeline = Pipeline(settings)
         try:
             dna, source = await asyncio.wait_for(
@@ -209,7 +246,7 @@ async def analyze_and_plan(
         prefs = Preferences.model_validate_json(preferences)
     except ValidationError as exc:
         raise PlannerError("INVALID_PREFERENCES", "Kiểm tra lại điều kiện chuyến đi, ngày giờ và trọng số.", 422, [{"field": ".".join(map(str, e["loc"])), "message": e["msg"]} for e in exc.errors()]) from exc
-    async with pipeline_slots:
+    async with _acquire_pipeline_slot():
         pipeline = Pipeline(settings)
         try:
             return await asyncio.wait_for(pipeline.generate(prefs, video, video_url=videoUrl), timeout=240)
@@ -224,7 +261,7 @@ async def analyze_and_plan(
 @app.post("/api/replan", response_model=Plan, tags=["Trips"], summary="Tính lại lịch và trả phiên bản mới")
 @app.post("/api/trips/replan", include_in_schema=False)
 async def replan_trip(request: ReplanRequest):
-    async with pipeline_slots:
+    async with _acquire_pipeline_slot():
         pipeline = Pipeline(settings)
         try:
             return await asyncio.wait_for(replan(request, pipeline), timeout=180)
@@ -238,8 +275,12 @@ async def replan_trip(request: ReplanRequest):
 async def search_places(request: SearchRequest):
     pipeline = Pipeline(settings)
     try:
-        valid, warnings = await pipeline.search_places(request.query, request.preferences)
+        valid, warnings = await asyncio.wait_for(
+            pipeline.search_places(request.query, request.preferences), timeout=45,
+        )
         return {"places": valid, "warnings": warnings}
+    except asyncio.TimeoutError as exc:
+        raise PlannerError("PIPELINE_TIMEOUT", "Tìm kiếm địa điểm quá thời gian cho phép.", 504) from exc
     finally:
         await pipeline.close()
 
@@ -248,7 +289,10 @@ async def search_places(request: SearchRequest):
 async def enrich_places(request: EnrichRequest):
     pipeline = Pipeline(settings)
     try:
-        places, missing = await pipeline.place_pool.enrich(list(dict.fromkeys(request.placeIds)), request.preferences)
+        places, missing = await asyncio.wait_for(
+            pipeline.place_pool.enrich(list(dict.fromkeys(request.placeIds)), request.preferences),
+            timeout=45,
+        )
         warnings = pipeline.place_pool.evidence_warnings
         return {
             "places": places,
@@ -256,6 +300,8 @@ async def enrich_places(request: EnrichRequest):
             "dataStatus": "fixture" if settings.demo_provider else "partial" if missing or warnings else "live",
             "warnings": warnings,
         }
+    except asyncio.TimeoutError as exc:
+        raise PlannerError("PIPELINE_TIMEOUT", "Lấy chi tiết địa điểm quá thời gian cho phép.", 504) from exc
     finally:
         await pipeline.close()
 
@@ -265,7 +311,7 @@ async def enrich_places(request: EnrichRequest):
 async def preview_trip(request: PreviewRequest):
     # Without video evidence, preview scores only the preferences and provider data.
     dna = request.dna or ExperienceDNA(scenes=[], mood=[], activityTags=[], aestheticTags=[], unknowns=["Yêu cầu kiểm tra lịch chưa cung cấp đặc trưng video."], confidence=0)
-    async with pipeline_slots:
+    async with _acquire_pipeline_slot():
         pipeline = Pipeline(settings)
         try:
             return await asyncio.wait_for(
@@ -287,9 +333,14 @@ async def route_matrix(request: MatrixRequest):
             require_maps(settings)
             for place_id in request.origins + request.destinations:
                 validate_place_id(place_id, settings)
-        matrix = await pipeline.routes.matrix(request.origins, request.destinations, request.mode, request.departureAt)
+        matrix = await asyncio.wait_for(
+            pipeline.routes.matrix(request.origins, request.destinations, request.mode, request.departureAt),
+            timeout=30,
+        )
         partial = any(leg.routeStatus != "OK" for leg in matrix.values())
         return {"elements": list(matrix.values()), "mode": request.mode, "dataStatus": "fixture" if settings.demo_provider else "partial" if partial else "live"}
+    except asyncio.TimeoutError as exc:
+        raise PlannerError("PIPELINE_TIMEOUT", "Tra ma trận tuyến quá thời gian cho phép.", 504) from exc
     finally:
         await pipeline.close()
 
@@ -299,7 +350,9 @@ async def operational_place(place_id: str, visitAt: AwareDatetime = Query(...)):
     prefs = Preferences(origin="TP.HCM", region="Vũng Tàu", startAt=visitAt)
     pipeline = Pipeline(settings)
     try:
-        return await pipeline.place_pool.operational_place(place_id, prefs)
+        return await asyncio.wait_for(pipeline.place_pool.operational_place(place_id, prefs), timeout=30)
+    except asyncio.TimeoutError as exc:
+        raise PlannerError("PIPELINE_TIMEOUT", "Lấy dữ liệu địa điểm quá thời gian cho phép.", 504) from exc
     finally:
         await pipeline.close()
 
@@ -313,12 +366,16 @@ async def place_photos(
     if settings.demo_provider or settings.map_provider not in ("geoapify", "goong") or not settings.serp_configured:
         raise PlannerError("PHOTO_UNAVAILABLE", "Nguồn ảnh Google Maps chưa được cấu hình.", 503)
     prefs = Preferences(origin=region, region=region, startAt=visitAt)
-    async with pipeline_slots:
+    async with _acquire_pipeline_slot():
         pipeline = Pipeline(settings)
         try:
-            place = await pipeline.place_pool.operational_place(place_id, prefs)
-            await pipeline.place_pool.serpapi.photos([place], region)
-            return place.photos
+            async def _load_photos():
+                place = await pipeline.place_pool.operational_place(place_id, prefs)
+                await pipeline.place_pool.serpapi.photos([place], region)
+                return place.photos
+            return await asyncio.wait_for(_load_photos(), timeout=30)
+        except asyncio.TimeoutError as exc:
+            raise PlannerError("PIPELINE_TIMEOUT", "Lấy ảnh địa điểm quá thời gian cho phép.", 504) from exc
         finally:
             await pipeline.close()
 
@@ -332,7 +389,9 @@ async def provider_place(visitAt: AwareDatetime = Query(...), provider: str = Pa
 async def photo_url(ref: str = Query(..., max_length=1000)):
     pipeline = Pipeline(settings)
     try:
-        return {"url": await pipeline.place_pool.photo(ref)}
+        return {"url": await asyncio.wait_for(pipeline.place_pool.photo(ref), timeout=30)}
+    except asyncio.TimeoutError as exc:
+        raise PlannerError("PIPELINE_TIMEOUT", "Lấy URL ảnh quá thời gian cho phép.", 504) from exc
     finally:
         await pipeline.close()
 
@@ -441,7 +500,7 @@ def update_admin_config(patch: AdminConfigUpdate, raw_request: Request):
     return _admin_config_payload()
 
 
-_GOONG_STYLE_CACHE: dict[str, dict] = {}
+_GOONG_STYLE_CACHE = BoundedTTLCache(maxsize=16, ttl_seconds=3600)
 
 
 @app.get("/api/map/goong-style", tags=["Map"])
@@ -455,9 +514,12 @@ async def get_goong_map_style():
     import httpx
     async with httpx.AsyncClient(timeout=10.0) as client:
         for key in keys:
-            res = await client.get("https://tiles.goong.io/assets/goong_map_web.json", params={"api_key": key})
-            if res.is_success:
-                style = res.json()
-                _GOONG_STYLE_CACHE[key] = style
-                return style
+            try:
+                res = await client.get("https://tiles.goong.io/assets/goong_map_web.json", params={"api_key": key})
+                if res.is_success:
+                    style = res.json()
+                    _GOONG_STYLE_CACHE[key] = style
+                    return style
+            except (httpx.RequestError, ValueError):
+                continue
     raise PlannerError("MAP_STYLE_UNAVAILABLE", "Không tải được style bản đồ Goong.", 502)

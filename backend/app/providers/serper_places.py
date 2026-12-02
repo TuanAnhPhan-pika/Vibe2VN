@@ -109,6 +109,13 @@ def _normalize_review_row(item: dict) -> dict:
     return row
 
 
+def _is_credit_or_quota_400(message: str | None) -> bool:
+    if not message:
+        return False
+    lowered = str(message).lower()
+    return any(tok in lowered for tok in ("credit", "quota", "limit", "unauthorized", "invalid api key"))
+
+
 class SerperPlaces(SerpApiPlaces):
     """Serper.dev adapter (Google Maps + Reviews, 1 cover thumbnail per place)."""
 
@@ -167,6 +174,16 @@ class SerperPlaces(SerpApiPlaces):
 
         def has_bucket(tokens: tuple[str, ...]) -> bool:
             return any(matches_tokens(q, tokens) for q in queries)
+
+        def main_food_count() -> int:
+            return sum(
+                1 for q in queries
+                if matches_tokens(q, _FOOD_TOKENS)
+                and not matches_tokens(q, _BREAKFAST_TOKENS)
+                and not matches_tokens(q, _NIGHT_TOKENS)
+            )
+
+        max_food_queries = 2 if prefs.days >= 4 else 1
 
         def add(term: str | None, *, allow_dup_cafe: bool = False) -> bool:
             if not term:
@@ -234,13 +251,15 @@ class SerperPlaces(SerpApiPlaces):
 
         # Priority 3: Balanced core buckets (Food guaranteed unless skip_all_meals, plus Breakfast, Explore, Cafe, Night)
         if not skip_all_meals and len(queries) < effective_limit and not has_bucket(_FOOD_TOKENS):
-            if not no_seafood and ("seafood" in tag_set or "hai san" in wishes_positive):
+            if vegetarian:
+                add("nhà hàng quán ăn chay ngon")
+            elif not no_seafood and ("seafood" in tag_set or "hai san" in wishes_positive):
                 add("nhà hàng hải sản ngon")
             else:
                 add("quán ăn đặc sản ngon")
 
         if wants_breakfast and len(queries) < effective_limit and not has_bucket(_BREAKFAST_TOKENS):
-            add("quán ăn sáng chay ngon" if vegetarian else "quán ăn sáng phở bún ngon")
+            add("quán ăn sáng chay ngon" if vegetarian else "quán ăn sáng đặc sản ngon")
 
         if len(queries) < effective_limit and not has_bucket(_EXPLORE_TOKENS):
             if ({"sea", "beach"} & tag_set) or "bien" in wishes_positive:
@@ -258,6 +277,13 @@ class SerperPlaces(SerpApiPlaces):
             add("chợ đêm phố đi bộ")
 
         # Priority 4: Fill any remaining slot from uncovered DNA activities, sightseeing/food tags (no duplicate cafe!)
+        if wants_breakfast and prefs.days >= 4 and len(queries) < effective_limit:
+            bf_count = sum(
+                1 for q in queries
+                if matches_tokens(q, _BREAKFAST_TOKENS) and not matches_tokens(q, _NIGHT_TOKENS)
+            )
+            if bf_count < 2:
+                add("bánh mì chay xôi chay ăn sáng" if vegetarian else "điểm tâm bánh mì bánh cuốn ngon")
         for phrase in activity_phrases(dna, limit=6):
             if len(queries) >= effective_limit:
                 break
@@ -270,13 +296,14 @@ class SerperPlaces(SerpApiPlaces):
             term = SEARCH_TERMS.get(tag)
             if not term:
                 continue
-            if matches_tokens(term, _FOOD_TOKENS) and (skip_all_meals or has_bucket(_FOOD_TOKENS)):
+            if matches_tokens(term, _FOOD_TOKENS) and (skip_all_meals or main_food_count() >= max_food_queries):
                 continue
             add(term)
-        for fallback in ("điểm du lịch nổi tiếng", "địa điểm tham quan thiên nhiên", "quán ăn ngon"):
+        fallback_food = "quán chay buffet chay ngon" if vegetarian else "quán ăn ngon địa phương"
+        for fallback in ("điểm du lịch nổi tiếng", "địa điểm tham quan thiên nhiên", fallback_food, "quán ăn ngon"):
             if len(queries) >= effective_limit:
                 break
-            if matches_tokens(fallback, _FOOD_TOKENS) and (skip_all_meals or has_bucket(_FOOD_TOKENS)):
+            if matches_tokens(fallback, _FOOD_TOKENS) and (skip_all_meals or main_food_count() >= max_food_queries):
                 continue
             add(fallback)
         return queries[:effective_limit]
@@ -290,6 +317,8 @@ class SerperPlaces(SerpApiPlaces):
             self.unavailable = True
             self.warning = "Serper đang hết lượt gọi. Đang dùng các nguồn còn lại."
             return {}
+        req_body = body
+        retried_no_ll = False
         async with self.semaphore:
             while not self.unavailable and self.key_index < len(keys):
                 current_key = keys[self.key_index]
@@ -303,22 +332,40 @@ class SerperPlaces(SerpApiPlaces):
                         timeout=6,
                         retry_rate_limited=False,
                         headers={"X-API-KEY": current_key, "Content-Type": "application/json"},
-                        json=body,
+                        json=req_body,
                     )
                 except PlannerError as error:
-                    code = error.details[0].get("upstreamStatus") if error.details else None
-                    if is_live and code in (400, 401, 403, 429):
-                        mark_cooldown("serper", current_key, 900.0)
-                    if code in (400, 401, 403, 429) and self.key_index + 1 < len(keys):
+                    detail = error.details[0] if error.details else {}
+                    code = detail.get("upstreamStatus")
+                    err_msg = detail.get("upstreamMessage")
+                    if code == 400 and not _is_credit_or_quota_400(err_msg):
+                        if not retried_no_ll and url == MAPS_API and "ll" in req_body:
+                            retried_no_ll = True
+                            req_body = {k: v for k, v in req_body.items() if k != "ll"}
+                            continue
+                        return {}
+                    is_exhausted_400 = code == 400 and _is_credit_or_quota_400(err_msg)
+                    if is_live and (code in (401, 403, 429) or is_exhausted_400):
+                        mark_cooldown("serper", current_key, 3600.0 if is_exhausted_400 else 900.0)
+                    if (code in (401, 403, 429) or is_exhausted_400) and self.key_index + 1 < len(keys):
                         self.key_index += 1
                         continue
-                    if code in (400, 401, 403, 429):
+                    if code in (401, 403, 429) or is_exhausted_400:
                         self.unavailable = True
                     self.warning = "Serper không trả đủ giá và đánh giá. Đang dùng các nguồn còn lại."
                     return {}
-                if not isinstance(data, dict) or data.get("statusCode") in (400, 401, 403, 429):
+                status_code = data.get("statusCode") if isinstance(data, dict) else None
+                data_msg = data.get("message") if isinstance(data, dict) else None
+                if status_code == 400 and not _is_credit_or_quota_400(data_msg):
+                    if not retried_no_ll and url == MAPS_API and "ll" in req_body:
+                        retried_no_ll = True
+                        req_body = {k: v for k, v in req_body.items() if k != "ll"}
+                        continue
+                    return {}
+                is_exhausted_data_400 = status_code == 400 and _is_credit_or_quota_400(data_msg)
+                if not isinstance(data, dict) or status_code in (401, 403, 429) or is_exhausted_data_400:
                     if is_live:
-                        mark_cooldown("serper", current_key, 900.0)
+                        mark_cooldown("serper", current_key, 3600.0 if is_exhausted_data_400 else 900.0)
                     if self.key_index + 1 < len(keys):
                         self.key_index += 1
                         continue

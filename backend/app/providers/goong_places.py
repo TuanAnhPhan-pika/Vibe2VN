@@ -1,10 +1,12 @@
 import asyncio
 import math
 import re
+import weakref
 from datetime import datetime, time, timedelta
 
 from app.domain.experience import activity_kind, compositional_search_queries
 from app.errors import PlannerError
+from app.providers.cache import BoundedTTLCache
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy, ordered_keys
 from app.schemas import Location, OpenWindow, Place, Preferences, Source
@@ -171,12 +173,23 @@ def _normalize_detail(result: dict, prefs: Preferences, *, requested_id: str | N
     )
 
 
-_GEOCODE_CACHE: dict[tuple[str, str], dict] = {}
-_AUTOCOMPLETE_CACHE: dict[tuple[str, str, str], dict] = {}
-_DETAIL_CACHE: dict[tuple[str, str], dict] = {}
-_LOCATION_CACHE: dict[tuple[str, str], Location] = {}
+_GEOCODE_CACHE = BoundedTTLCache(maxsize=512, ttl_seconds=1800)
+_AUTOCOMPLETE_CACHE = BoundedTTLCache(maxsize=512, ttl_seconds=1800)
+_DETAIL_CACHE = BoundedTTLCache(maxsize=512, ttl_seconds=1800)
+_LOCATION_CACHE = BoundedTTLCache(maxsize=512, ttl_seconds=1800)
 _GOONG_KEY_LAST_AT: dict[str, float] = {}
 _GOONG_RR_INDEX: int = 0
+_GOONG_LOOP_STATE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _goong_loop_primitives(key_count: int) -> tuple[asyncio.Semaphore, dict[str, asyncio.Lock]]:
+    loop = asyncio.get_running_loop()
+    state = _GOONG_LOOP_STATE.get(loop)
+    limit = min(2, max(1, key_count))
+    if state is None:
+        state = (asyncio.Semaphore(limit), {})
+        _GOONG_LOOP_STATE[loop] = state
+    return state
 
 
 async def goong_request(http, path: str, params: dict) -> dict:
@@ -195,20 +208,23 @@ async def goong_request(http, path: str, params: dict) -> dict:
             502,
             [{"provider": "Goong", "upstreamStatus": 429}],
         )
-    sem = getattr(http, "_goong_sem", None)
-    if sem is None:
-        sem = asyncio.Semaphore(min(2, max(1, len(keys))) if is_live else 2)
-        try:
-            setattr(http, "_goong_sem", sem)
-        except AttributeError:
-            pass
-    key_locks: dict[str, asyncio.Lock] = getattr(http, "_goong_key_locks", None)
-    if key_locks is None:
-        key_locks = {}
-        try:
-            setattr(http, "_goong_key_locks", key_locks)
-        except AttributeError:
-            pass
+    if is_live:
+        sem, key_locks = _goong_loop_primitives(len(keys))
+    else:
+        sem = getattr(http, "_goong_sem", None)
+        if sem is None:
+            sem = asyncio.Semaphore(2)
+            try:
+                setattr(http, "_goong_sem", sem)
+            except AttributeError:
+                pass
+        key_locks = getattr(http, "_goong_key_locks", None)
+        if key_locks is None:
+            key_locks = {}
+            try:
+                setattr(http, "_goong_key_locks", key_locks)
+            except AttributeError:
+                pass
 
     last_error: PlannerError | None = None
     async with sem:
@@ -274,7 +290,7 @@ async def goong_request(http, path: str, params: dict) -> dict:
                 raise
 
 
-_EXTERNAL_PLACE_CACHE: dict[str, Place] = {}
+_EXTERNAL_PLACE_CACHE = BoundedTTLCache(maxsize=512, ttl_seconds=1800)
 
 
 class GoongPlacesProvider:

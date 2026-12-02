@@ -12,7 +12,7 @@ from app.domain.geo_filter import (
     uses_intercity_transfer,
 )
 from app.domain.matcher import budget_candidates, filter_avoided, rank, shortlist
-from app.domain.planner import schedule
+from app.domain.planner import _is_breakfast_venue, schedule
 from app.domain.route_opening_check import has_provider_failure, pair_matrix
 from app.errors import PlannerError
 from app.providers.demo import DemoProvider
@@ -180,17 +180,22 @@ class Pipeline:
         warnings.extend(geo_warnings)
 
         if place_ids is None and not self.settings.demo_provider:
-            skip_all_meals = "skip_all_meals" in {d.lower() for d in (prefs.dietaryConstraints or [])}
+            diet_lower = {d.lower() for d in (prefs.dietaryConstraints or [])}
+            skip_all_meals = "skip_all_meals" in diet_lower
+            skip_breakfast = "skip_breakfast" in diet_lower
             meal_count = sum(1 for p in pool if venue_kind(p) in {"restaurant", "seafood"})
-            need_food = not skip_all_meals and meal_count < prefs.days
+            breakfast_count = sum(1 for p in pool if _is_breakfast_venue(p))
+            need_food = not skip_all_meals and meal_count < max(4, prefs.days * 3)
+            need_breakfast = not skip_all_meals and not skip_breakfast and prefs.days >= 3 and breakfast_count < prefs.days
             need_explore = len(pool) < prefs.days * 6
-            if need_food or need_explore:
+            if need_food or need_breakfast or need_explore:
                 extra = await self.place_pool.top_up_discover(
                     window_prefs,
                     {p.canonicalId for p in pool} | {anchor.place_id},
                     trip.destination.location,
                     need_food=need_food,
                     need_explore=need_explore,
+                    need_breakfast=need_breakfast,
                 )
                 extra = filter_avoided(extra, intent.avoid, locked, dietary_constraints=prefs.dietaryConstraints)
                 if extra:
@@ -218,10 +223,12 @@ class Pipeline:
         preliminary = needs_details and self.settings.map_provider in ("geoapify", "goong")
         if not self.settings.demo_provider:
             await tag_places_with_ai(pool, prefs.region, self.http, max_places=shortlist_cap)
-            pool = [
+            kept = [
                 p for p in pool
                 if p.canonicalId in locked or p.touristQuality is None or p.touristQuality >= 3.5
             ]
+            if len(kept) >= max(12, prefs.days * 7):
+                pool = kept
         ranked = rank(pool, dna, prefs, intent.soft_tags, preliminary=preliminary)  # E
         pace_units = {"relaxed": 6, "balanced": 7, "packed": 8}.get(prefs.pace, 7)
         target_units = sum(
@@ -246,7 +253,7 @@ class Pipeline:
             ranked, locked, shortlist_limit if place_ids is None else None,
             prefer_known_hours=preliminary and self.settings.require_opening_hours, dna=dna if preliminary else None,
             min_restaurants=0 if skip_all_meals else max(4, prefs.days * 2 + 2),
-            min_breakfast=0 if not wants_breakfast else min(5, max(2, prefs.days + 1)),
+            min_breakfast=0 if not wants_breakfast else min(8, max(2, prefs.days + 1)),
         )
         if needs_details and selected:
             selected, errors = await self.place_pool.details([p.canonicalId for p in selected], window_prefs)

@@ -3,7 +3,7 @@ import re
 from datetime import datetime, time, timedelta
 
 from app.domain.day_order import improve_day_order
-from app.domain.experience import brand_key, infer_time_contexts, is_temple_place, venue_kind
+from app.domain.experience import brand_key, dish_family, infer_time_contexts, is_temple_place, user_requested_dish, venue_kind
 from app.domain.route_opening_check import BUFFER_MINUTES, usable_leg, verify_visit, visit_window
 from app.domain.visit_cost import transport_cost, trip_price
 from app.errors import PlannerError
@@ -44,8 +44,15 @@ def _must_visit_bounds(timing: MustVisitTiming | None, day_start, day_end):
     return None
 
 
-def _initial_day_clock(day_start, day_end, current, stop_index: int, *, day_index: int = 0):
-    if stop_index == 0 and day_index > 0 and day_start.hour < 8 and (day_end - day_start).total_seconds() >= 10 * 3600:
+_EARLY_MORNING_RE = re.compile(r"\b(cho noi|san may|binh minh|sunrise)\b")
+
+
+def _is_early_morning_place(place: Place) -> bool:
+    return place.preferredTimeSlot == "early_morning" or bool(_EARLY_MORNING_RE.search(plain(place.name)))
+
+
+def _initial_day_clock(day_start, day_end, current, stop_index: int, *, day_index: int = 0, allow_early: bool = False):
+    if not allow_early and stop_index == 0 and day_index > 0 and day_start.hour < 8 and (day_end - day_start).total_seconds() >= 10 * 3600:
         anchor = day_start.replace(hour=8, minute=0, second=0, microsecond=0)
         if anchor > current:
             return anchor
@@ -57,15 +64,48 @@ _NON_BREAKFAST_RE = re.compile(r"\b(nuong|bbq|lau|buffet|nhau|bia|com nieu|hai s
 
 def _is_breakfast_venue(place: Place) -> bool:
     meal_role = getattr(place, "mealRole", None)
+    name_plain = plain(place.name)
+    if _NON_BREAKFAST_RE.search(name_plain):
+        return False
     regex_breakfast = bool(
-        re.search(r"\b(phở|bún|cháo|xôi|bánh mì|bánh căn|bánh ướt|bánh cuốn|bánh canh|hủ tiếu|mì quảng|điểm tâm|ăn sáng|lòng gà|bánh bèo|dimsum|dim sum)\b", place.name.lower())
-        or re.search(r"\b(pho bo|pho ga|pho kho|quan pho|tiem pho|bun bo|bun rieu|bun ca|banh mi|banh can|banh uot|banh cuon|banh canh|hu tieu|mi quang|diem tam|an sang|long ga|banh beo|dimsum|dim sum)\b", plain(place.name))
+        re.search(
+            r"\b(phở|bún|cháo|xôi|cơm tấm|bánh mì|bánh căn|bánh ướt|bánh cuốn|bánh canh|bánh khọt|bánh bèo|hủ tiếu|mì quảng|cao lầu|điểm tâm|ăn sáng|lòng gà|dimsum|dim sum)\b",
+            place.name.lower(),
+        )
+        or re.search(
+            r"\b(pho bo|pho ga|pho kho|quan pho|tiem pho|bun|chao|xoi|com tam|banh mi|banh can|banh uot|banh cuon|banh canh|banh khot|banh beo|hu tieu|mi quang|my quang|cao lau|diem tam|an sang|long ga|dimsum|dim sum)\b",
+            name_plain,
+        )
     )
     if meal_role == "breakfast":
         return True
     if meal_role == "all_meals":
         return regex_breakfast
     return regex_breakfast and meal_role not in {"dinner", "none"}
+
+
+def _brand_stem(name: str, region: str = "") -> str:
+    head = re.split(r"\s[-–—|·:]\s", name.strip(), maxsplit=1)[0]
+    norm = plain(head)
+    norm = re.sub(r"^(?:nha hang|quan an|quan|tiem an|tiem)\s+", "", norm).strip()
+    if region_norm := plain(region).strip():
+        norm = re.sub(rf"\b{re.escape(region_norm)}\b$", "", norm).strip()
+    norm = re.sub(r"\b(?:co so|cs|chi nhanh|cn)?\s*\d+\b$", "", norm).strip()
+    if region_norm := plain(region).strip():
+        norm = re.sub(rf"\b{re.escape(region_norm)}\b$", "", norm).strip()
+    tokens = [t for t in norm.split() if t]
+    if len(tokens) < 2 and len(norm) < 6:
+        return ""
+    return " ".join(tokens[:4])
+
+
+def _is_meal_stop_for_warning(place: Place, is_veg_trip: bool) -> bool:
+    if venue_kind(place) in {"restaurant", "seafood"}:
+        return True
+    if not is_veg_trip:
+        return False
+    text = plain(f"{place.name} {place.category} {' '.join(place.tags)}")
+    return bool(re.search(r"\b(chay|vegetarian|vegan)\b", text))
 
 
 def _is_sightseeing_place(place: Place) -> bool:
@@ -94,7 +134,13 @@ def _attraction_subkind(place: Place) -> str | None:
 
 
 def _canonical_place_slug(name: str) -> str:
-    return re.sub(r"^(?:bai tam|bai bien|bai|bien|cong chua|cong|khu du lich)\s+", "", plain(name).strip()).strip()
+    slug = plain(name).strip()
+    slug = re.sub(
+        r"^(?:bai tam|bai bien|bai|bien|cong chua|cong|khu du lich|cho dem|night market|chua|pagoda|bao tang|museum|cong vien|park)\s+",
+        "",
+        slug,
+    ).strip()
+    return re.sub(r"\s+(?:beach|night market|pagoda|museum|park)$", "", slug).strip()
 
 
 def _is_temple_cluster_place(place: Place) -> bool:
@@ -279,15 +325,29 @@ async def schedule(
         and effective_trip_arrival.date() > start_vn.date()
     )
     first_tour_date = effective_trip_arrival.date() if overnight_inbound else start_vn.date()
+    trip_dish_counts: dict[str, int] = {}
     for day_index in range(prefs.days):
+        day_dish_counts: dict[str, int] = {}
         tour_date = first_tour_date + timedelta(days=day_index)
         day_base = datetime.combine(tour_date, time(0, 0), VN)
         day_end = day_base + timedelta(hours=prefs.dayEndHour)
+        prior_stops = [s for d in days for s in d.stops]
+        wishes_plain = plain(prefs.wishes)
+        sessions = set(prefs.activeSessions or ["morning", "afternoon", "evening"])
+        has_done_early = any(_is_early_morning_place(s.place) for s in prior_stops)
+        has_early_candidate = any(_is_early_morning_place(p) for p in remaining.values())
+        wants_early_morning = (
+            day_index > 0
+            and "morning" in sessions
+            and not has_done_early
+            and (has_early_candidate or bool(_EARLY_MORNING_RE.search(wishes_plain)))
+        )
         if day_index == 0:
             day_start = start_vn
             current = start_vn
         else:
-            day_start = (day_base + timedelta(hours=8)) if to_destination else (start_vn + timedelta(days=day_index))
+            early_hour = timedelta(hours=5, minutes=30) if wants_early_morning else timedelta(hours=8)
+            day_start = (day_base + early_hour) if to_destination else (start_vn + timedelta(days=day_index))
             current = day_start
         if current >= day_end:
             raise PlannerError(
@@ -320,6 +380,8 @@ async def schedule(
         wants_temple_tour = any(k in wishes_plain for k in ("hanh huong", "di nhieu chua", "tour chua"))
         dietary_tokens = {plain(d) for d in (prefs.dietaryConstraints or [])}
         skip_all_meals = "skip_all_meals" in dietary_tokens or bool(re.search(r"\b(?:bo|khong)\s+(?:xep\s+)?(?:tat ca\s+)?(?:cac\s+)?(?:bua\s+an|an\s+uong|quan\s+an|nha\s+hang)\b", wishes_plain))
+        skip_breakfast = "skip_breakfast" in dietary_tokens or "bo an sang" in wishes_plain or "khong an sang" in wishes_plain
+        skip_lunch = "skip_lunch" in dietary_tokens or "bo an trua" in wishes_plain or "khong an trua" in wishes_plain
         skip_dinner = "skip_dinner" in dietary_tokens or "bo an toi" in wishes_plain or "khong an toi" in wishes_plain
         max_markets = 2 if wants_market_wish else 1
         pace_base = {"relaxed": 6, "balanced": 7, "packed": 8}.get(prefs.pace, 7)
@@ -370,6 +432,8 @@ async def schedule(
             )
             has_any_meal_today = any(venue_kind(s.place) in {"restaurant", "seafood"} for s in stops)
             has_remaining_meal = any(venue_kind(p) in {"restaurant", "seafood"} for p in remaining.values())
+            has_breakfast_today = _has_meal_in_window(stops, 5.0, 10.5)
+            has_lunch_today = _has_meal_in_window(stops, 10.5, 14.5)
             has_dinner_today = _has_meal_in_window(stops, 17.0, 21.5)
             has_remaining_dinner = any(
                 venue_kind(p) in {"restaurant", "seafood"}
@@ -400,7 +464,24 @@ async def schedule(
                 and "evening" in sessions
                 and not has_dinner_today
                 and has_remaining_dinner
-                and current_tour_hour < 20
+                and current_tour_hour < 20.5
+            )
+            want_early_slot = (
+                has_live_candidates and stop_idx == 0 and current_tour_hour < 7.0 and has_early_candidate
+            )
+            want_breakfast_slot = (
+                has_live_candidates and not food_tour_mode and not skip_all_meals
+                and not skip_breakfast and "morning" in sessions
+                and not want_early_slot and stop_idx <= 1 and current_tour_hour < 9.5 and not has_breakfast_today
+            )
+            want_lunch_slot = (
+                has_live_candidates and not food_tour_mode and not skip_all_meals
+                and not skip_lunch and not has_lunch_today and 11.0 <= current_tour_hour < 14.0
+            )
+            want_dinner_slot = (
+                has_live_candidates and not food_tour_mode and not skip_all_meals
+                and not skip_dinner and "evening" in sessions and prefs.dayEndHour >= 20
+                and not has_dinner_today and 16.75 <= current_tour_hour < 20.5
             )
             need_forced_nightlife = (
                 explicit_target is None
@@ -415,7 +496,9 @@ async def schedule(
             )
             if over_unit_budget and not need_forced_meal and not need_forced_dinner and not need_forced_nightlife:
                 break
-            paced_current = _initial_day_clock(day_start, day_end, current, stop_idx, day_index=day_index) if has_live_candidates else current
+            paced_current = _initial_day_clock(
+                day_start, day_end, current, stop_idx, day_index=day_index, allow_early=wants_early_morning,
+            ) if has_live_candidates else current
             options = []
             previous_return = matrix.get((location, end_id))
             prev_kind = venue_kind(stops[-1].place) if stops else None
@@ -466,6 +549,10 @@ async def schedule(
                         continue
                     subkind = _attraction_subkind(place)
                     prev_subkind = _attraction_subkind(stops[-1].place) if stops else None
+                    max_trip_parks = max(2, prefs.days)
+                    max_trip_beaches = max(2, prefs.days)
+                    max_trip_shopping = max(1, (prefs.days + 1) // 2)
+                    max_trip_temples = max(3, prefs.days + 1)
                     if (
                         (kind == "cafe" and not cafe_hopping_mode and prev_kind == "cafe") or
                         (kind == "cafe" and sum(1 for stop in stops if venue_kind(stop.place) == "cafe") >= max_cafes) or
@@ -475,18 +562,18 @@ async def schedule(
                         (subkind == "hill" and not wants_multi_hill and sum(1 for stop in stops if _attraction_subkind(stop.place) == "hill") >= 1) or
                         (kind == "park" and not wants_park_wish and prev_kind == "park") or
                         (kind == "park" and not wants_park_wish and sum(1 for stop in stops if venue_kind(stop.place) == "park") >= 1) or
-                        (kind == "park" and not wants_park_wish and sum(1 for stop in [*prior_stops, *stops] if venue_kind(stop.place) == "park") >= 2) or
+                        (kind == "park" and not wants_park_wish and sum(1 for stop in [*prior_stops, *stops] if venue_kind(stop.place) == "park") >= max_trip_parks) or
                         (kind == "beach" and not wants_multi_beach and prev_kind == "beach") or
                         (kind == "beach" and not wants_multi_beach and sum(1 for stop in stops if venue_kind(stop.place) == "beach") >= 1) or
-                        (kind == "beach" and not wants_multi_beach and sum(1 for stop in [*prior_stops, *stops] if venue_kind(stop.place) == "beach") >= 2) or
+                        (kind == "beach" and not wants_multi_beach and sum(1 for stop in [*prior_stops, *stops] if venue_kind(stop.place) == "beach") >= max_trip_beaches) or
                         (kind in {"restaurant", "seafood"} and not food_tour_mode and not (over_unit_budget and need_forced_dinner) and prev_kind in {"restaurant", "seafood"}) or
                         (kind in {"restaurant", "seafood"} and sum(1 for stop in stops if venue_kind(stop.place) in {"restaurant", "seafood"}) >= max_meals) or
                         (kind in {"market", "shopping"} and sum(1 for stop in stops if venue_kind(stop.place) in {"market", "shopping"}) >= max_markets) or
-                        (kind == "shopping" and not wants_market_wish and sum(1 for stop in [*prior_stops, *stops] if venue_kind(stop.place) == "shopping") >= 1) or
+                        (kind == "shopping" and not wants_market_wish and sum(1 for stop in [*prior_stops, *stops] if venue_kind(stop.place) == "shopping") >= max_trip_shopping) or
                         (kind in {"market", "shopping"} and prev_kind in {"market", "shopping"} and len(remaining) > 2) or
                         (not wants_temple_tour and is_temple_place(place) and (
                             sum(1 for stop in stops if is_temple_place(stop.place)) >= 2
-                            or sum(1 for stop in [*prior_stops, *stops] if is_temple_place(stop.place)) >= 3
+                            or sum(1 for stop in [*prior_stops, *stops] if is_temple_place(stop.place)) >= max_trip_temples
                         )) or
                         (has_variety and stop_idx < 4 and kind is not None and kind not in {"restaurant", "seafood"} and any(kind == venue_kind(stop.place) for stop in stops) and not food_tour_mode and not cafe_hopping_mode)
                     ):
@@ -544,6 +631,20 @@ async def schedule(
                     for prev in stops
                 ):
                     continue
+                fam = dish_family(place)
+                if not required and fam is not None and not user_requested_dish(fam, wishes_plain):
+                    if day_dish_counts.get(fam, 0) >= 1:
+                        continue
+                    if trip_dish_counts.get(fam, 0) >= max(2, (prefs.days + 1) // 2):
+                        continue
+                if not required and is_meal_venue:
+                    stem = _brand_stem(place.name, prefs.region)
+                    if stem and any(
+                        _brand_stem(prev.place.name, prefs.region) == stem
+                        for prev in [*prior_stops, *stops]
+                        if venue_kind(prev.place) in {"restaurant", "seafood"}
+                    ):
+                        continue
                 eff_arr_hour = arrival.hour + 24 if arrival.hour < 5 else arrival.hour
                 if _is_night_only_place(place) and eff_arr_hour < 18:
                     continue
@@ -598,6 +699,8 @@ async def schedule(
                 elif place.dataStatus != "fixture" and has_matching_places and best_match and best_match.activityIndex in covered_activities:
                     repeat_penalty = 18
                     best_match = None
+                if not required and fam is not None and not user_requested_dish(fam, wishes_plain) and trip_dish_counts.get(fam, 0) == 1:
+                    repeat_penalty += 28
                 coverage_bonus = 1.2 * coverage_weight * new_match.score if new_match and new_match.score >= 5 else 0
                 wait_base = max(raw_arrival, morning_floor) if morning_floor is not None else raw_arrival
                 wait_minutes = max(0.0, (arrival - wait_base).total_seconds() / 60.0)
@@ -657,9 +760,26 @@ async def schedule(
                     )
                 )
                 effective_utility = utility + (12.0 if required and not urgent_required else 0.0)
+                meal_slot_priority = 0
+                if not required and place.dataStatus != "fixture":
+                    if want_early_slot:
+                        meal_slot_priority = 0 if _is_early_morning_place(place) else 1
+                    elif want_breakfast_slot:
+                        meal_slot_priority = 0 if (is_meal_venue and _is_breakfast_venue(place)) else 1
+                    elif want_lunch_slot:
+                        meal_slot_priority = 0 if (
+                            is_meal_venue and getattr(place, "mealRole", None) not in {"breakfast", "dinner", "none"}
+                        ) else 1
+                    elif want_dinner_slot:
+                        meal_slot_priority = 0 if (
+                            is_meal_venue
+                            and getattr(place, "mealRole", None) not in {"breakfast", "lunch", "none"}
+                            and not _is_lunch_only_place(place)
+                        ) else 1
                 priority = (
                     is_deferred,
                     not urgent_required,
+                    meal_slot_priority,
                     closing if urgent_required else day_end,
                     -effective_utility,
                     place.canonicalId,
@@ -852,6 +972,9 @@ async def schedule(
                         continue
                 break
             stops.append(chosen)
+            if fam := dish_family(chosen.place):
+                day_dish_counts[fam] = day_dish_counts.get(fam, 0) + 1
+                trip_dish_counts[fam] = trip_dish_counts.get(fam, 0) + 1
             current, location = chosen.departAt, chosen.place.canonicalId
             remaining.pop(location)
             if len(stops) >= max_stops_today:
@@ -957,6 +1080,18 @@ async def schedule(
         )
     if len(days) < prefs.days:
         warnings.append(f"Chỉ xếp được {len(days)}/{prefs.days} ngày; chưa đủ địa điểm khả thi để lấp các ngày còn lại.")
+    if not skip_all_meals:
+        is_veg_trip = any(k in item for item in dietary_tokens for k in ("vegetarian", "vegan", "an chay", "chay"))
+        for day in days:
+            if len(day.stops) >= 3 and not any(_is_meal_stop_for_warning(s.place, is_veg_trip) for s in day.stops):
+                if is_veg_trip:
+                    warnings.append(
+                        f"Khu vực {prefs.region} hiện có ít quán thuần chay có giờ mở cửa xác minh trên bản đồ nên Ngày {day.day} chưa xếp được quán ăn; bạn có thể kiểm tra thêm quán chay gần nơi lưu trú."
+                    )
+                else:
+                    warnings.append(
+                        f"Ngày {day.day} chưa tìm được quán ăn phù hợp khung giờ mở cửa tại {prefs.region}; bạn có thể bổ sung quán ăn yêu thích vào điểm bắt buộc."
+                    )
     for place in remaining.values():
         if not place.openWindows:
             reason = ("không có khung giờ mở cửa phù hợp trong ngày đi"

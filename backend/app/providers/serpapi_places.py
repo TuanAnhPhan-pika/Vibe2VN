@@ -7,6 +7,7 @@ from urllib.parse import urlencode, urlsplit
 
 from app.domain.experience import NON_TOURIST_NAMES, venue_kind
 from app.errors import PlannerError
+from app.providers.cache import BoundedTTLCache
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy
 from app.providers.place_evidence import apply_rating, number, website, words
@@ -25,7 +26,7 @@ SEARCH_LIMIT = 6
 REVIEW_LIMIT = 4
 REVIEW_PAGE_SIZE = 10
 REVIEW_MAX_AGE = timedelta(days=365)
-_DISCOVER_CACHE: dict[tuple[str, str], dict] = {}
+_DISCOVER_CACHE = BoundedTTLCache(maxsize=256, ttl_seconds=1800)
 
 WEEKDAY_MAP = {
     "monday": 0, "thu_hai": 0, "thu hai": 0,

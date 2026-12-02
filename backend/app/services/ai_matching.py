@@ -182,65 +182,73 @@ async def semantic_match_places(
     )
     # Split into parallel chunks of 20 places so multi-day pools (44-68 places) never exceed context or truncate JSON.
     chunks = [filtered[i:i + 20] for i in range(0, min(len(filtered), 80), 20)]
+    chunk_sem = asyncio.Semaphore(2)
 
     async def _match_chunk(chunk: list[Place]) -> dict[str, dict]:
-        candidate_rows = [
-            {
-                "id": p.canonicalId,
-                "name": p.name,
-                "category": p.category,
-                "address": (p.address or "")[:60],
-                "rating": p.rating,
-            }
-            for p in chunk
-        ]
-        prompt = (
-            "Đánh giá mức độ phù hợp và ngữ cảnh thực tế của các địa điểm du lịch sau với hồ sơ chuyến đi.\n"
-            f"- Điểm đến: {prefs.region}, đoàn: {party_desc}, nhịp độ: {prefs.pace}\n"
-            f"- Mong muốn: {prefs.wishes or 'Địa điểm lớn nổi bật, văn hóa lịch sử, ẩm thực địa phương'}\n"
-            f"- Kiêng kị/dị ứng: {', '.join(prefs.dietaryConstraints) or 'không'}\n"
-            f"- Cần tránh / không ghé: {', '.join(prefs.avoid) or 'không'}\n"
-            f"- Lưu ý di chuyển: {', '.join(prefs.accessibilityNotes) or 'không'}\n"
-            f"- Vibe/hoạt động từ video/chat: {', '.join(a.name for a in dna.activities[:6]) or 'tham quan nổi bật'}\n"
-            f"Ứng viên (JSON): {json.dumps(candidate_rows, ensure_ascii=False)}\n\n"
-            "Trả về JSON {items:[{id, vibeScore(0-100: chấm theo không khí & trải nghiệm tổng thể của chuyến đi; điểm tham quan/thiên nhiên/nông trại/chợ đêm/bar hợp phong cách chấm 65-88, không chỉ ưu ái cafe/quán ăn), dietaryOk(bool: false nếu vi phạm kiêng kị hoặc thuộc nhóm cần tránh như hải sản/ốc/ghẹ/tôm khi tránh hải sản, bar/pub/lounge khi tránh bar, cafe khi tránh cafe), accessibilityOk(bool), "
-            "preferredTimeSlot(early_morning|morning|lunch|afternoon|sunset|evening|night|any), "
-            "activityWeight(1=nhỏ/vừa,2=lớn~2-3h,3=nửa ngày 4h), "
-            "visitDurationMinutes(tượng đài/cầu/check-in 20-30; cafe 45; quán ăn 60-75; bảo tàng/chùa/di tích lớn 90-120; khu du lịch/đảo/công viên giải trí 180-240), "
-            "venueKind(restaurant=quán ăn chính|cafe|attraction|park|market|shopping=cửa hàng đặc sản/quà|nightlife=bar/pub/club|beach), "
-            "mealRole(all_meals=MẶC ĐỊNH cho hầu hết nhà hàng/quán ăn dùng được cả trưa & tối; breakfast=chỉ quán ăn sáng phở/bún/bánh mì/điểm tâm; lunch=CHỈ khi tên hoặc ngữ cảnh rõ ràng chỉ bán trưa như cơm trưa/ăn trưa; dinner=CHỈ quán chuyên tối/ăn đêm/lẩu nướng tối; snack=ăn vặt/chợ đêm; none=bar/cafe/tham quan/công viên/shop quà), "
-            "touristRelevant(bool: false nếu không đáng ghé du lịch hoặc là điểm con trùng bên trong điểm lớn khác trong danh sách), "
-            "reason(<=12 từ tiếng Việt)}]}."
-        )
-        raw: str | None = None
-        prefer_groq = getattr(settings, "chat_provider", "gemini") == "groq"
-        order = ("groq", "gemini") if prefer_groq else ("gemini", "groq")
-        for provider in order:
-            if raw is not None:
-                break
-            if provider == "gemini" and getattr(settings, "gemini_api_key", ""):
-                try:
-                    raw = await request_gemini_json([{"text": prompt}], http, _MATCH_SCHEMA, instructions, timeout=20)
-                except Exception:
-                    raw = None
-            elif provider == "groq" and getattr(settings, "groq_api_key", ""):
-                try:
-                    raw = await request_groq_json([{"text": prompt}], http, _MATCH_SCHEMA, instructions, timeout=20, max_tokens=4096)
-                except Exception:
-                    raw = None
-        if not raw:
-            return {}
-        try:
-            parsed = json.loads(raw)
-            return {
-                str(item.get("id")): item
-                for item in (parsed.get("items") or [])
-                if isinstance(item, dict) and item.get("id")
-            }
-        except Exception:
-            return {}
+        async with chunk_sem:
+            candidate_rows = [
+                {
+                    "id": p.canonicalId,
+                    "name": p.name,
+                    "category": p.category,
+                    "address": (p.address or "")[:60],
+                    "rating": p.rating,
+                }
+                for p in chunk
+            ]
+            prompt = (
+                "Đánh giá mức độ phù hợp và ngữ cảnh thực tế của các địa điểm du lịch sau với hồ sơ chuyến đi.\n"
+                f"- Điểm đến: {prefs.region}, đoàn: {party_desc}, nhịp độ: {prefs.pace}\n"
+                f"- Mong muốn: {prefs.wishes or 'Địa điểm lớn nổi bật, văn hóa lịch sử, ẩm thực địa phương'}\n"
+                f"- Kiêng kị/dị ứng: {', '.join(prefs.dietaryConstraints) or 'không'}\n"
+                f"- Cần tránh / không ghé: {', '.join(prefs.avoid) or 'không'}\n"
+                f"- Lưu ý di chuyển: {', '.join(prefs.accessibilityNotes) or 'không'}\n"
+                f"- Vibe/hoạt động từ video/chat: {', '.join(a.name for a in dna.activities[:6]) or 'tham quan nổi bật'}\n"
+                f"Ứng viên (JSON): {json.dumps(candidate_rows, ensure_ascii=False)}\n\n"
+                "Trả về JSON {items:[{id, vibeScore(0-100: chấm theo không khí & trải nghiệm tổng thể của chuyến đi; điểm tham quan/thiên nhiên/nông trại/chợ đêm/bar hợp phong cách chấm 65-88, không chỉ ưu ái cafe/quán ăn), dietaryOk(bool: false nếu vi phạm kiêng kị hoặc thuộc nhóm cần tránh như hải sản/ốc/ghẹ/tôm khi tránh hải sản, bar/pub/lounge khi tránh bar, cafe khi tránh cafe), accessibilityOk(bool), "
+                "preferredTimeSlot(early_morning|morning|lunch|afternoon|sunset|evening|night|any), "
+                "activityWeight(1=nhỏ/vừa,2=lớn~2-3h,3=nửa ngày 4h), "
+                "visitDurationMinutes(tượng đài/cầu/check-in 20-30; cafe 45; quán ăn 60-75; bảo tàng/chùa/di tích lớn 90-120; khu du lịch/đảo/công viên giải trí 180-240), "
+                "venueKind(restaurant=quán ăn chính|cafe|attraction|park|market|shopping=cửa hàng đặc sản/quà|nightlife=bar/pub/club|beach), "
+                "mealRole(all_meals=MẶC ĐỊNH cho hầu hết nhà hàng/quán ăn dùng được cả trưa & tối; breakfast=chỉ quán ăn sáng phở/bún/bánh mì/điểm tâm; lunch=CHỈ khi tên hoặc ngữ cảnh rõ ràng chỉ bán trưa như cơm trưa/ăn trưa; dinner=CHỈ quán chuyên tối/ăn đêm/lẩu nướng tối; snack=ăn vặt/chợ đêm; none=bar/cafe/tham quan/công viên/shop quà), "
+                "touristRelevant(bool: false nếu không đáng ghé du lịch hoặc là điểm con trùng bên trong điểm lớn khác trong danh sách), "
+                "reason(<=12 từ tiếng Việt)}]}."
+            )
+            raw: str | None = None
+            prefer_groq = getattr(settings, "chat_provider", "gemini") == "groq"
+            order = ("groq", "gemini") if prefer_groq else ("gemini", "groq")
+            for provider in order:
+                if raw is not None:
+                    break
+                if provider == "gemini" and getattr(settings, "gemini_api_key", ""):
+                    try:
+                        raw = await request_gemini_json([{"text": prompt}], http, _MATCH_SCHEMA, instructions, timeout=20)
+                    except Exception:
+                        raw = None
+                elif provider == "groq" and getattr(settings, "groq_api_key", ""):
+                    try:
+                        raw = await request_groq_json([{"text": prompt}], http, _MATCH_SCHEMA, instructions, timeout=20, max_tokens=4096)
+                    except Exception:
+                        raw = None
+            if not raw:
+                return {}
+            try:
+                parsed = json.loads(raw)
+                return {
+                    str(item.get("id")): item
+                    for item in (parsed.get("items") or [])
+                    if isinstance(item, dict) and item.get("id")
+                }
+            except Exception:
+                return {}
 
-    chunk_results = await asyncio.gather(*(_match_chunk(ch) for ch in chunks), return_exceptions=True)
+    try:
+        chunk_results = await asyncio.wait_for(
+            asyncio.gather(*(_match_chunk(ch) for ch in chunks), return_exceptions=True),
+            timeout=25.0,
+        )
+    except asyncio.TimeoutError:
+        chunk_results = []
     by_id: dict[str, dict] = {}
     for res in chunk_results:
         if isinstance(res, dict):
@@ -256,8 +264,6 @@ async def semantic_match_places(
             result.append(place)
             continue
         if place.canonicalId not in locked and row.get("dietaryOk") is False:
-            continue
-        if place.canonicalId not in locked and row.get("touristRelevant") is False and len(filtered) > 6:
             continue
         existing_vibe_unit = _norm_unit(float(place.scoreBreakdown.get("vibe", 0.5)))
         llm_vibe_unit = _norm_unit(float(row.get("vibeScore", existing_vibe_unit * 100.0)))

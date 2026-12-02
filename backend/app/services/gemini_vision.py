@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 import httpx
 
 from app.errors import PlannerError
+from app.providers.cache import BoundedTTLCache
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down, mark_cooldown, mark_healthy, ordered_keys
 from app.schemas import MAX_VIDEO_SECONDS, ExperienceDNA
@@ -26,10 +27,10 @@ YOUTUBE_TITLE = re.compile(rb'<meta\s+(?:itemprop="name"|property="og:title")\s+
 YOUTUBE_DESCRIPTION = re.compile(rb'<meta\s+(?:itemprop="description"|name="description")\s+content="([^"]+)"')
 YOUTUBE_SHORT_DESC = re.compile(rb'"shortDescription":"((?:[^"\\]|\\.)*)"')
 YOUTUBE_CAPTION_URL = re.compile(rb'"captionTracks":\[\{"baseUrl":"((?:[^"\\]|\\.)+)"')
-_YOUTUBE_META: dict[str, str] = {}
-_YOUTUBE_CAPTIONS: dict[str, str] = {}
-_YOUTUBE_DURATION_CACHE: dict[str, int] = {}
-_YOUTUBE_DNA_CACHE: dict[str, ExperienceDNA] = {}
+_YOUTUBE_META = BoundedTTLCache(maxsize=256, ttl_seconds=3600)
+_YOUTUBE_CAPTIONS = BoundedTTLCache(maxsize=256, ttl_seconds=3600)
+_YOUTUBE_DURATION_CACHE = BoundedTTLCache(maxsize=256, ttl_seconds=3600)
+_YOUTUBE_DNA_CACHE = BoundedTTLCache(maxsize=256, ttl_seconds=3600)
 _PREFERRED_GEMINI_MODEL: str | None = None
 YOUTUBE_SEGMENT_SECONDS = 10 * 60
 YOUTUBE_MAX_SEGMENTS = 8
@@ -100,30 +101,46 @@ async def youtube_duration(uri: str, http) -> int | None:
     """Read duration, title/description metadata, and caption URL from the canonical public page."""
     if uri in _YOUTUBE_DURATION_CACHE:
         return _YOUTUBE_DURATION_CACHE[uri]
+    duration_val: int | None = None
     try:
         async with http.client.stream("GET", uri, timeout=6, follow_redirects=False) as response:
-            if not response.is_success:
-                return None
-            data = bytearray()
-            duration_val: int | None = None
-            async for chunk in response.aiter_bytes():
-                data.extend(chunk)
-                if duration_val is None and (match := YOUTUBE_DURATION.search(data)):
-                    hours, minutes, seconds = (int(value or 0) for value in match.groups())
-                    duration_val = hours * 3600 + minutes * 60 + seconds or None
-                if uri not in _YOUTUBE_CAPTIONS and (cap_url := _extract_caption_url(bytes(data))):
-                    _YOUTUBE_CAPTIONS[uri] = cap_url
-                if duration_val is not None and YOUTUBE_SHORT_DESC.search(data):
-                    break
-                if len(data) >= 1_200_000:
-                    break
-            if meta := _extract_meta(bytes(data)):
-                _YOUTUBE_META[uri] = meta
-            if duration_val is not None:
-                _YOUTUBE_DURATION_CACHE[uri] = duration_val
-            return duration_val
+            if response.is_success:
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if duration_val is None and (match := YOUTUBE_DURATION.search(data)):
+                        hours, minutes, seconds = (int(value or 0) for value in match.groups())
+                        duration_val = hours * 3600 + minutes * 60 + seconds or None
+                    if uri not in _YOUTUBE_CAPTIONS and (cap_url := _extract_caption_url(bytes(data))):
+                        _YOUTUBE_CAPTIONS[uri] = cap_url
+                    if duration_val is not None and YOUTUBE_SHORT_DESC.search(data):
+                        break
+                    if len(data) >= 1_200_000:
+                        break
+                if meta := _extract_meta(bytes(data)):
+                    _YOUTUBE_META[uri] = meta
+                if duration_val is not None:
+                    _YOUTUBE_DURATION_CACHE[uri] = duration_val
     except httpx.RequestError:
-        return None
+        pass
+    if not _YOUTUBE_META.get(uri):
+        try:
+            oembed = await http.client.get(
+                "https://www.youtube.com/oembed",
+                params={"url": uri, "format": "json"},
+                timeout=5,
+            )
+            if oembed.is_success:
+                payload = oembed.json()
+                parts = [
+                    f"Tiêu đề: {str(payload['title']).strip()[:200]}" if payload.get("title") else "",
+                    f"Tác giả: {str(payload['author_name']).strip()[:120]}" if payload.get("author_name") else "",
+                ]
+                if combined := " | ".join(p for p in parts if p):
+                    _YOUTUBE_META[uri] = combined
+        except (httpx.RequestError, ValueError):
+            pass
+    return duration_val
 
 
 async def fetch_youtube_transcript(uri: str, http) -> str:
@@ -357,7 +374,10 @@ async def request_gemini_json(content, http, schema, instructions, *, timeout=15
         attempts = [(key, model) for model in models for key in keys]
     raw = None
     last_error: PlannerError | None = None
+    failed_400_models: set[str] = set()
     for idx, (api_key, model) in enumerate(attempts):
+        if model in failed_400_models:
+            continue
         if is_live and idx > 0 and is_cooled_down("gemini", api_key, scope=model):
             continue
         try:
@@ -383,6 +403,10 @@ async def request_gemini_json(content, http, schema, instructions, *, timeout=15
         except PlannerError as exc:
             last_error = exc
             upstream = exc.details[0].get("upstreamStatus") if exc.details else None
+            if upstream == 400:
+                failed_400_models.add(model)
+                if any(m not in failed_400_models for _, m in attempts[idx + 1:]):
+                    continue
             if is_live:
                 if upstream == 429:
                     mark_cooldown("gemini", api_key, 60.0, scope=model)

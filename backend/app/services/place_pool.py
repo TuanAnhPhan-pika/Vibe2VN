@@ -368,16 +368,19 @@ class PlaceDataPool:
         return list(by_id.values()), warnings
 
     async def top_up_discover(
-        self, prefs, existing_ids: set[str], search_center, *, need_food: bool = False, need_explore: bool = False,
+        self, prefs, existing_ids: set[str], search_center, *, need_food: bool = False, need_explore: bool = False, need_breakfast: bool = False,
     ) -> list[Place]:
         if self.settings.demo_provider or not self.settings.serp_configured or not hasattr(self.serpapi, "search_named"):
             return []
         dietary_set = {plain(d) for d in (prefs.dietaryConstraints or [])}
         avoid_set = {plain(a) for a in (prefs.avoid or [])}
         skip_all_meals = "skip_all_meals" in dietary_set
+        skip_breakfast = "skip_breakfast" in dietary_set
         vegetarian = any(k in item for item in dietary_set for k in ("vegetarian", "vegan", "an chay", "chay"))
         no_seafood = "no_seafood" in dietary_set or any("hai san" in x for x in (*dietary_set, *avoid_set))
         queries: list[str] = []
+        if need_breakfast and not skip_all_meals and not skip_breakfast:
+            queries.append("quán ăn sáng chay" if vegetarian else "bún phở bánh mì ăn sáng")
         if need_food and not skip_all_meals:
             if vegetarian:
                 queries.extend(["nhà hàng chay ngon", "quán ăn chay cơm chay"])
@@ -388,7 +391,7 @@ class PlaceDataPool:
         if not queries:
             return []
         batches = await asyncio.gather(
-            *(self.serpapi.search_named(q, prefs, search_center) for q in queries[:2]),
+            *(self.serpapi.search_named(q, prefs, search_center) for q in queries[:3]),
             return_exceptions=True,
         )
         added: dict[str, Place] = {}

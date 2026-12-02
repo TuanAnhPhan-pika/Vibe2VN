@@ -3,13 +3,14 @@ import json
 from collections import defaultdict
 
 from app.domain.experience import load_taxonomy, venue_kind
+from app.providers.cache import BoundedTTLCache
 from app.providers.http import ProviderHTTP
 from app.providers.key_health import is_cooled_down
 from app.schemas import Place
 from app.services.gemini_vision import request_gemini_json
 from app.services.groq_vision import request_groq_json
 
-_PLACE_TAG_CACHE: dict[str, tuple[list[str], float | None]] = {}
+_PLACE_TAG_CACHE = BoundedTTLCache(maxsize=512, ttl_seconds=3600)
 
 _TAGGER_SCHEMA = {
     "type": "object",
@@ -136,45 +137,53 @@ async def tag_places_with_ai(places: list[Place], region: str, http, *, max_plac
     batch = _select_diverse_places(uncached, max_places)
     chunks = [batch[i:i + 32] for i in range(0, len(batch), 32)]
     groq_key = getattr(http.settings, "groq_api_key", "")
+    chunk_sem = asyncio.Semaphore(2)
 
     async def _tag_chunk(chunk: list[Place]) -> None:
-        lines = [
-            f"{p.canonicalId} | {p.name} | {p.category} | {p.address[:80]}"
-            for p in chunk
-        ]
-        prompt = f"Điểm đến: {region}\nDanh sách địa điểm:\n" + "\n".join(lines)
-        raw: str | None = None
-        prefer_groq = getattr(http.settings, "chat_provider", "gemini") == "groq"
-        order = ("groq", "gemini") if prefer_groq else ("gemini", "groq")
-        for provider in order:
-            if raw is not None:
-                break
-            if provider == "gemini" and getattr(http.settings, "gemini_api_key", ""):
-                try:
-                    raw = await request_gemini_json(
-                        [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18,
-                    )
-                except Exception:
-                    raw = None
-            elif provider == "groq" and groq_key and not is_cooled_down("groq", groq_key):
-                try:
-                    raw = await request_groq_json(
-                        [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18, max_tokens=3000,
-                    )
-                except Exception:
-                    raw = None
-        if not raw:
-            return
-        try:
-            parsed = _parse_tagger_response(raw)
-        except (ValueError, TypeError):
-            return
-        for place in chunk:
-            if entry := parsed.get(place.canonicalId):
-                features, quality = entry
-                _PLACE_TAG_CACHE[place.canonicalId] = (list(features), quality)
-                place.experienceFeatures = list(features)
-                if quality is not None:
-                    place.touristQuality = quality
+        async with chunk_sem:
+            lines = [
+                f"{p.canonicalId} | {p.name} | {p.category} | {p.address[:80]}"
+                for p in chunk
+            ]
+            prompt = f"Điểm đến: {region}\nDanh sách địa điểm:\n" + "\n".join(lines)
+            raw: str | None = None
+            prefer_groq = getattr(http.settings, "chat_provider", "gemini") == "groq"
+            order = ("groq", "gemini") if prefer_groq else ("gemini", "groq")
+            for provider in order:
+                if raw is not None:
+                    break
+                if provider == "gemini" and getattr(http.settings, "gemini_api_key", ""):
+                    try:
+                        raw = await request_gemini_json(
+                            [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18,
+                        )
+                    except Exception:
+                        raw = None
+                elif provider == "groq" and groq_key and not is_cooled_down("groq", groq_key):
+                    try:
+                        raw = await request_groq_json(
+                            [{"text": prompt}], http, _TAGGER_SCHEMA, _TAGGER_INSTRUCTIONS, timeout=18, max_tokens=3000,
+                        )
+                    except Exception:
+                        raw = None
+            if not raw:
+                return
+            try:
+                parsed = _parse_tagger_response(raw)
+            except (ValueError, TypeError):
+                return
+            for place in chunk:
+                if entry := parsed.get(place.canonicalId):
+                    features, quality = entry
+                    _PLACE_TAG_CACHE[place.canonicalId] = (list(features), quality)
+                    place.experienceFeatures = list(features)
+                    if quality is not None:
+                        place.touristQuality = quality
 
-    await asyncio.gather(*(_tag_chunk(ch) for ch in chunks), return_exceptions=True)
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*(_tag_chunk(ch) for ch in chunks), return_exceptions=True),
+            timeout=20.0,
+        )
+    except asyncio.TimeoutError:
+        pass

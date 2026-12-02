@@ -778,3 +778,302 @@ def test_goong_maptiles_style_splits_and_fails_over_keys(monkeypatch):
     assert res.status_code == 200
     assert res.json()["version"] == 8
     assert seen_keys == ["bad_key", "good_key"]
+
+
+async def test_chat_llm_accepts_start_at_when_answering_start_at_field(monkeypatch):
+    from app.config import Settings
+    from app.schemas import ChatDraft, ChatRequest
+    from app.services import chat_llm
+
+    assert chat_llm._has_start_date_cue("Tối mốt 8g") is True
+    assert chat_llm._has_start_date_cue("sáng kia đi") is True
+    assert chat_llm._has_start_date_cue("đi Đà Lạt 3 ngày chơi tới 22h") is False
+
+    async def fake_llm(req, st, **kwargs):
+        return {
+            "inScope": True,
+            "draftPatch": {"startAt": "2026-12-04T20:00:00+07:00"},
+            "reply": "Đã ghi nhận lịch khởi hành lúc 20:00 ngày 04/12/2026.",
+            "suggestions": [],
+        }
+
+    monkeypatch.setattr(chat_llm, "_call_chat_llm", fake_llm)
+    st = Settings(demo_provider=False, chat_provider="gemini", gemini_api_key="g")
+    req = ChatRequest(
+        message="Tối mốt 8g",
+        draft=ChatDraft(origin="TP.HCM", region="Đà Lạt"),
+        field="startAt",
+    )
+    res = await chat_llm.chat_with_llm(req, st)
+    assert res["draft"]["startAt"] == "2026-12-04T20:00:00+07:00"
+    assert res["nextField"] == "days"
+
+
+def test_serper_allows_two_food_queries_for_4plus_days_and_one_for_short_trip():
+    from datetime import datetime
+    from app.providers.http import ProviderHTTP
+    from app.providers.serper_places import SerperPlaces, _BREAKFAST_TOKENS, _FOOD_TOKENS, _NIGHT_TOKENS
+    from app.schemas import ExperienceDNA, Preferences
+    from app.services.intent_parser import plain
+    from app.timezones import VN
+
+    serper = SerperPlaces(ProviderHTTP(Settings(demo_provider=False, serper_api_key="k")))
+    dna = ExperienceDNA(scenes=[], mood=[], activityTags=["food", "explore"], aestheticTags=[], unknowns=[], confidence=0.9)
+    tags = ["food", "explore"]
+
+    def main_food(qs):
+        return [
+            q for q in qs
+            if any(tok in plain(q) for tok in _FOOD_TOKENS)
+            and not any(tok in plain(q) for tok in _BREAKFAST_TOKENS)
+            and not any(tok in plain(q) for tok in _NIGHT_TOKENS)
+        ]
+
+    prefs_2d = Preferences(
+        origin="TP.HCM", region="Đà Lạt", startAt=datetime(2026, 12, 10, 7, 0, tzinfo=VN),
+        days=2, travelMode="DRIVE", budgetVnd=3_000_000, travelers=2,
+    )
+    q_2d = serper._build_discover_queries(dna, tags, prefs_2d, 5)
+    assert len(main_food(q_2d)) == 1
+
+    prefs_5d = prefs_2d.model_copy(update={"days": 5, "wishes": "thích ẩm thực địa phương"})
+    q_5d = serper._build_discover_queries(dna, tags, prefs_5d, 7)
+    assert len(main_food(q_5d)) == 2
+
+
+def test_dish_family_diversity_shortlist_and_max_one_repeat_in_planner():
+    import asyncio
+    from app.domain.experience import dish_family
+    from app.domain.matcher import shortlist
+    from app.domain.planner import schedule
+    from app.schemas import OpenWindow, Place, RouteLeg
+    from app.timezones import VN
+
+    # 1. dish_family & non-food pho guard
+    mk_rest = lambda cid, name, score=80.0, offset=0.0: Place(
+        canonicalId=cid, name=name, category="catering.restaurant",
+        location=Location(lat=11.94 + offset, lng=108.44 + offset), address="Đà Lạt",
+        tags=["food"], rating=4.6, ratingCount=200, score=score,
+        visitDurationMinutes=60, dataStatus="live", sources=[],
+        openWindows=[
+            OpenWindow(start=datetime(2026, 12, d, 6, 30, tzinfo=VN), end=datetime(2026, 12, d, 22, 0, tzinfo=VN))
+            for d in (10, 11, 12)
+        ],
+    )
+    assert dish_family(mk_rest("r1", "Phở Bò Gia Truyền")) == "pho"
+    assert dish_family(mk_rest("r2", "Bánh Mì Xíu Mại")) == "banh_mi"
+    street = Place(
+        canonicalId="s1", name="Phố Cổ Hội An", category="tourism.attraction",
+        location=Location(lat=15.88, lng=108.33), address="Hội An", tags=["explore"], dataStatus="live", sources=[],
+    )
+    assert dish_family(street) is None
+
+    # 2. shortlist diversifies breakfast/restaurant dishes instead of picking 5 pho
+    phos = [mk_rest(f"pho:{i}", f"Phở Số {i}", score=90 - i) for i in range(5)]
+    others = [
+        mk_rest("bm:1", "Bánh Mì Chảo", score=75),
+        mk_rest("bun:1", "Bún Bò Huế", score=74),
+        mk_rest("bc:1", "Bánh Căn Đà Lạt", score=73),
+        mk_rest("com:1", "Cơm Niêu Đà Lạt", score=72),
+    ]
+    picked = shortlist([*phos, *others], set(), limit=6, min_breakfast=4, min_restaurants=4)
+    pho_picked = [p for p in picked if dish_family(p) == "pho"]
+    assert len(pho_picked) <= 2
+    assert any(dish_family(p) == "banh_mi" for p in picked)
+
+    # 3. planner caps unrequested pho at max 2 across 3 days (max 1 repeat) & never 2 in 1 day
+    mk_sight = lambda cid, name: Place(
+        canonicalId=cid, name=name, category="tourism.attraction",
+        location=Location(lat=11.94, lng=108.44), address="Đà Lạt",
+        tags=["explore"], rating=4.5, ratingCount=200, score=65.0,
+        visitDurationMinutes=90, dataStatus="live", sources=[],
+        openWindows=[
+            OpenWindow(start=datetime(2026, 12, d, 7, 0, tzinfo=VN), end=datetime(2026, 12, d, 21, 0, tzinfo=VN))
+            for d in (10, 11, 12)
+        ],
+    )
+    all_places = [
+        mk_rest("pho:1", "Phở Thìn", score=95, offset=0.01).model_copy(update={"mealRole": "all_meals"}),
+        mk_rest("pho:2", "Phở Bát Đàn", score=94, offset=0.02).model_copy(update={"mealRole": "all_meals"}),
+        mk_rest("pho:3", "Phở Lý Quốc Sư", score=93, offset=0.03).model_copy(update={"mealRole": "all_meals"}),
+        mk_rest("pho:4", "Phở Gia Truyền", score=92, offset=0.04).model_copy(update={"mealRole": "all_meals"}),
+        mk_rest("bm:1", "Bánh Mì Xíu Mại", score=70, offset=0.05).model_copy(update={"mealRole": "all_meals"}),
+        mk_rest("bun:1", "Bún Bò Ngon", score=69, offset=0.06).model_copy(update={"mealRole": "all_meals"}),
+        mk_sight("exp:1", "Hồ Xuân Hương"),
+        mk_sight("exp:2", "Vườn Hoa Thành Phố"),
+        mk_sight("exp:3", "Quảng Trường Lâm Viên"),
+    ]
+    origin_id, dest_id = "goong:orig", "goong:dest"
+    ids = [origin_id, dest_id, *(p.canonicalId for p in all_places)]
+    start = datetime(2026, 12, 10, 7, 0, tzinfo=VN)
+    mk_leg = lambda a, b, dep: RouteLeg(
+        fromPlaceId=a, toPlaceId=b, mode="DRIVE", departureTime=dep,
+        distanceMeters=1500, durationSeconds=300, routeStatus="OK", source="goong_routes",
+    )
+    matrix = {(a, b): mk_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return mk_leg(a, b, dep)
+
+    prefs = Preferences(
+        origin="Đà Lạt", region="Đà Lạt", startAt=start, days=3, dayEndHour=22,
+        travelMode="DRIVE", tripEnd="destination", budgetVnd=5_000_000, travelers=2,
+        wishes="khám phá ẩm thực đa dạng",
+    )
+    days, _, _, _ = asyncio.run(schedule(all_places, prefs, set(), origin_id, FakeRoutes(), matrix, destination_id=dest_id))
+    pho_total = sum(1 for d in days for s in d.stops if dish_family(s.place) == "pho")
+    assert pho_total <= 2
+    for d in days:
+        assert sum(1 for s in d.stops if dish_family(s.place) == "pho") <= 1
+
+    # 4. If user explicitly requests phở, allow > 2
+    prefs_pho = prefs.model_copy(update={"wishes": "thích ăn phở"})
+    days_pho, _, _, _ = asyncio.run(schedule(all_places, prefs_pho, set(), origin_id, FakeRoutes(), matrix, destination_id=dest_id))
+    pho_total_req = sum(1 for d in days_pho for s in d.stops if dish_family(s.place) == "pho")
+    assert pho_total_req >= 3
+
+
+async def test_gemini_400_fails_over_model_and_youtube_shorts_falls_back_to_groq(monkeypatch):
+    import httpx
+    from app.errors import PlannerError
+    from app.providers.http import ProviderHTTP
+    from app.schemas import ExperienceDNA, VideoActivity
+    from app.services import gemini_vision, groq_vision, video_understanding
+
+    # 1. request_gemini_json skips duplicate keys of a 400-failing model and tries fallback model
+    seen_calls: list[tuple[str, str]] = []
+    http_live = ProviderHTTP(Settings(demo_provider=False, gemini_api_key="k1,k2", gemini_model="gemini-3.5-flash-lite"))
+
+    async def fake_request(method, url, headers=None, **kwargs):
+        model = url.split("/models/")[1].split(":")[0]
+        seen_calls.append((headers["x-goog-api-key"], model))
+        if model == "gemini-3.5-flash-lite":
+            raise PlannerError("PROVIDER_ERROR", "Bad request", 400, [{"upstreamStatus": 400}])
+        return {
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"ok": true}'}]}}]
+        }
+
+    monkeypatch.setattr(http_live, "request", fake_request)
+    gemini_vision._PREFERRED_GEMINI_MODEL = None
+    try:
+        out = await gemini_vision.request_gemini_json([{"text": "hi"}], http_live, {}, "inst")
+    finally:
+        await http_live.close()
+    assert out == '{"ok": true}'
+    assert seen_calls == [
+        ("k1", "gemini-3.5-flash-lite"),
+        ("k1", "gemini-3-flash-preview"),
+    ]
+
+    # 2. YouTube Shorts 400 falls back to Groq oEmbed/metadata + transcript
+    short_url = "https://www.youtube.com/shorts/jNQXAC9IVRw"
+    canon = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+    gemini_vision._YOUTUBE_DNA_CACHE.pop(canon, None)
+    gemini_vision._YOUTUBE_META[canon] = "Tiêu đề: Food tour Đà Lạt 1 ngày"
+
+    async def fail_youtube(url, http):
+        raise PlannerError("PROVIDER_ERROR", "Bad request", 400, [{"upstreamStatus": 400}])
+
+    async def fake_groq_yt(uri, dur, meta, transcript, http):
+        return ExperienceDNA(
+            scenes=["Đà Lạt"], mood=["vui vẻ"], activityTags=["food"], aestheticTags=["local"],
+            unknowns=[], confidence=0.8,
+            activities=[VideoActivity(name="Bánh căn Đà Lạt", startSeconds=0, endSeconds=15, features=["food"], tags=["food"])],
+        )
+
+    async def fake_dur(uri, http):
+        return 30
+
+    async def fake_cap(uri, http):
+        return "[0s] Hôm nay mình ăn bánh căn Đà Lạt"
+
+    monkeypatch.setattr(video_understanding, "analyze_youtube", fail_youtube)
+    monkeypatch.setattr(video_understanding, "youtube_duration", fake_dur)
+    monkeypatch.setattr(video_understanding, "fetch_youtube_transcript", fake_cap)
+    monkeypatch.setattr(video_understanding, "analyze_youtube_transcript_with_groq", fake_groq_yt)
+
+    st = Settings(demo_provider=False, gemini_api_key="g1", groq_api_key="gr1", vision_provider="gemini")
+    http = ProviderHTTP(st)
+    try:
+        dna, src = await video_understanding.understand_video(None, http, video_url=short_url)
+    finally:
+        await http.close()
+    assert src.kind == "youtube"
+    assert src.provider == "YouTube · Phụ đề (Groq)"
+    assert any("mã 400" in u for u in dna.unknowns)
+
+
+def test_breakfast_venue_broadening_veg_queries_hotel_filter_and_empty_meal_warning():
+    import asyncio
+    from app.domain.matcher import filter_avoided
+    from app.domain.planner import _is_breakfast_venue, schedule
+    from app.providers.http import ProviderHTTP
+    from app.providers.serper_places import SerperPlaces
+    from app.schemas import ExperienceDNA, OpenWindow, Place, RouteLeg
+    from app.timezones import VN
+
+    early_win = [OpenWindow(start=datetime(2026, 12, 10, 6, 30, tzinfo=VN), end=datetime(2026, 12, 10, 21, 0, tzinfo=VN))]
+    mk = lambda cid, name, cat="catering.restaurant", role=None, off=0.0: Place(
+        canonicalId=cid, name=name, category=cat,
+        location=Location(lat=10.2 + off, lng=103.9 + off), address="Phú Quốc",
+        tags=["food"] if cat.startswith("catering") else ["explore"],
+        rating=4.5, ratingCount=100, score=75.0, visitDurationMinutes=60,
+        dataStatus="live", sources=[], openWindows=early_win, mealRole=role,
+    )
+
+    # 1. _is_breakfast_venue accepts regional breakfast dishes, rejects BBQ
+    assert _is_breakfast_venue(mk("b1", "Bún Quậy Kiến Xây", role="all_meals")) is True
+    assert _is_breakfast_venue(mk("b2", "Bún Kèn Út Lượm")) is True
+    assert _is_breakfast_venue(mk("b3", "Xôi Gà Cô Ba", role="all_meals")) is True
+    assert _is_breakfast_venue(mk("b4", "Quán Lẩu Nướng BBQ", role="all_meals")) is False
+
+    # 2. filter_avoided drops pure hotels but keeps cafe/bar/locked
+    hotel = mk("h1", "Cát bà Dream Hotel", cat="tourism.attraction")
+    resort_bar = mk("h2", "Sunset Beach Bar & Resort", cat="tourism.attraction")
+    veg_cafe = mk("h3", "LIKE COFFEE - Vegetarian Food CatBa")
+    locked_hotel = mk("h4", "Locked Grand Hotel", cat="tourism.attraction")
+    filtered = filter_avoided([hotel, resort_bar, veg_cafe, locked_hotel], [], {"h4"})
+    kept_ids = {p.canonicalId for p in filtered}
+    assert "h1" not in kept_ids
+    assert {"h2", "h3", "h4"} <= kept_ids
+
+    # 3. Serper vegetarian query & 2nd breakfast query for >= 4 days
+    serper = SerperPlaces(ProviderHTTP(Settings(demo_provider=False, serper_api_key="k")))
+    dna = ExperienceDNA(scenes=[], mood=[], activityTags=["food", "explore"], aestheticTags=[], unknowns=[], confidence=0.9)
+    prefs_veg = Preferences(
+        origin="TP.HCM", region="Cát Bà", startAt=datetime(2026, 12, 10, 7, 0, tzinfo=VN),
+        days=4, travelMode="TWO_WHEELER", budgetVnd=5_000_000, travelers=2,
+        dietaryConstraints=["vegetarian"],
+    )
+    qs = serper._build_discover_queries(dna, ["food", "explore"], prefs_veg, 8)
+    assert "nhà hàng quán ăn chay ngon" in qs
+    assert "quán ăn đặc sản ngon" not in qs
+    assert "bánh mì chay xôi chay ăn sáng" in qs
+
+    # 4. Empty-meal-day warning emitted when a day >= 3 stops has 0 restaurants
+    sights = [
+        mk("s1", "Bãi Tắm Cát Cò 1", cat="tourism.attraction", off=0.01),
+        mk("s2", "Bãi Trái Tim", cat="tourism.attraction", off=0.02),
+        mk("s3", "Quảng Trường Cát Bà", cat="tourism.attraction", off=0.03),
+    ]
+    orig_id, dest_id = "goong:o", "goong:d"
+    ids = [orig_id, dest_id, *(p.canonicalId for p in sights)]
+    start = datetime(2026, 12, 10, 7, 0, tzinfo=VN)
+    mk_leg = lambda a, b, dep: RouteLeg(
+        fromPlaceId=a, toPlaceId=b, mode="DRIVE", departureTime=dep,
+        distanceMeters=1200, durationSeconds=240, routeStatus="OK", source="goong_routes",
+    )
+    matrix = {(a, b): mk_leg(a, b, start) for a in ids for b in ids if a != b}
+
+    class FakeRoutes:
+        async def quote(self, a, b, mode, dep):
+            return mk_leg(a, b, dep)
+
+    prefs_empty_meal = Preferences(
+        origin="Cát Bà", region="Cát Bà", startAt=start, days=1,
+        travelMode="DRIVE", budgetVnd=2_000_000, travelers=2,
+        dietaryConstraints=["vegetarian"],
+    )
+    _, _, warnings, _ = asyncio.run(schedule(sights, prefs_empty_meal, set(), orig_id, FakeRoutes(), matrix, destination_id=dest_id))
+    assert any("thuần chay" in w and "Ngày 1" in w for w in warnings)

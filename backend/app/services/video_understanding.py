@@ -186,12 +186,16 @@ async def understand_video(
             is_transient = error.code == "PROVIDER_UNAVAILABLE" or any(
                 detail.get("upstreamStatus") in (429, 503) for detail in error.details
             )
-            if is_transient and settings.groq_api_key:
+            is_bad_request = any(detail.get("upstreamStatus") == 400 for detail in error.details)
+            if (is_transient or is_bad_request) and settings.groq_api_key:
                 duration_s = await youtube_duration(uri, http) or MAX_VIDEO_SECONDS
                 transcript = await fetch_youtube_transcript(uri, http)
                 meta = _YOUTUBE_META.get(uri, "")
                 if meta or transcript:
                     dna = await analyze_youtube_transcript_with_groq(uri, float(duration_s), meta, transcript, http)
+                    if is_bad_request:
+                        note = "Gemini chưa đọc trực tiếp được video YouTube này (mã 400); đã phân tích từ tiêu đề, mô tả và phụ đề công khai bằng Groq."
+                        dna = dna.model_copy(update={"unknowns": [note, *(u for u in dna.unknowns if u != note)]})
                     if isinstance(http, ProviderHTTP):
                         _YOUTUBE_DNA_CACHE[uri] = dna
                     return dna, VideoSource(kind="youtube", status="live", provider="YouTube · Phụ đề (Groq)")

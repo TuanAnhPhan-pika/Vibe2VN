@@ -21,20 +21,30 @@ PROVIDER_NAMES = {
 }
 
 
+_LLM_HOSTS = {
+    "generativelanguage.googleapis.com",
+    "api.groq.com",
+    "api.openai.com",
+}
+
+
 class ProviderHTTP:
     """Request-scoped connection pool and quota bound. No content cache."""
     def __init__(self, settings: Settings):
         self.settings = settings
         self.client = httpx.AsyncClient(timeout=settings.provider_timeout_seconds)
         self.semaphore = asyncio.Semaphore(settings.provider_concurrency)
+        self.llm_semaphore = asyncio.Semaphore(min(2, settings.provider_concurrency))
 
     async def close(self):
         await self.client.aclose()
 
     async def request(self, method, url, *, retry_rate_limited=True, max_attempts=3, **kwargs):
-        provider = PROVIDER_NAMES.get(httpx.URL(url).host, "Nguồn dữ liệu")
+        host = httpx.URL(url).host
+        provider = PROVIDER_NAMES.get(host, "Nguồn dữ liệu")
         attempts = max(1, max_attempts)
-        async with self.semaphore:
+        sem = self.llm_semaphore if host in _LLM_HOSTS else self.semaphore
+        async with sem:
             for attempt in range(attempts):
                 try:
                     response = await self.client.request(method, url, **kwargs)
@@ -60,6 +70,18 @@ class ProviderHTTP:
                         detail = {"provider": provider, "upstreamStatus": status}
                         if (rem := response.headers.get("x-ratelimit-remaining")) is not None:
                             detail["rateLimitRemaining"] = rem
+                        if status == 400:
+                            try:
+                                err_payload = response.json()
+                                if isinstance(err_payload, dict):
+                                    raw_msg = err_payload.get("message") or err_payload.get("error")
+                                    if isinstance(raw_msg, dict):
+                                        raw_msg = raw_msg.get("message")
+                                    if raw_msg:
+                                        detail["upstreamMessage"] = str(raw_msg)[:200]
+                            except ValueError:
+                                if response.text:
+                                    detail["upstreamMessage"] = response.text.strip()[:200]
                         raise PlannerError("PROVIDER_ERROR", message, 502, [detail])
                     return response.json()
                 except (httpx.RequestError, ValueError) as exc:

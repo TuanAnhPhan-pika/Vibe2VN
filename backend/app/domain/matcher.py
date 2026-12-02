@@ -7,6 +7,7 @@ from app.domain.experience import (
     brand_key,
     classify_activity_profile,
     classify_place_profile,
+    dish_family,
     hierarchical_similarity,
     venue_kind,
 )
@@ -53,8 +54,13 @@ def filter_avoided(candidates, avoid_names, locked, *, dietary_constraints=None)
         is_transport_agency = place.canonicalId not in locked and bool(
             re.search(r"\b(nha xe|xe dua don|cho thue xe|cong ty du lich|lu hanh|banaway|travel agency)\b", name_plain)
         )
+        is_pure_lodging = place.canonicalId not in locked and bool(
+            re.search(r"\b(hotel|khach san|homestay|nha nghi|hostel|motel|guest house|guesthouse)\b", name_plain)
+            and not re.search(r"\b(cafe|coffee|ca phe|restaurant|nha hang|bar|pub|lounge|rooftop|spa|onsen|vegetarian|chay|resort)\b", name_plain)
+        )
         category_avoided = (
             is_transport_agency
+            or is_pure_lodging
             or (vegetarian and (kind in {"restaurant", "seafood"} or is_non_veg_food) and not is_veg_place)
             or (no_pork and kind in {"restaurant", "seafood"} and is_pork_food and not is_veg_place)
             or (avoid_seafood and (
@@ -123,6 +129,27 @@ def _is_breakfast_candidate(place: Place) -> bool:
     )
 
 
+def _pick_diverse_dishes(candidates: list[Place], count: int, existing_places: list[Place]) -> list[Place]:
+    if count <= 0 or not candidates:
+        return []
+    family_counts: Counter[str] = Counter()
+    for p in existing_places:
+        if fam := dish_family(p):
+            family_counts[fam] += 1
+    pool = list(candidates)
+    picked: list[Place] = []
+    while pool and len(picked) < count:
+        best_idx = min(
+            range(len(pool)),
+            key=lambda i: (family_counts[dish_family(pool[i]) or ""] if dish_family(pool[i]) else 0, i),
+        )
+        chosen_place = pool.pop(best_idx)
+        picked.append(chosen_place)
+        if fam := dish_family(chosen_place):
+            family_counts[fam] += 1
+    return picked
+
+
 def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None, min_restaurants: int = 0, min_breakfast: int = 0):
     if limit is None:
         return ranked
@@ -155,15 +182,35 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None, min_
         optional.sort(key=lambda place: (not place.openWindows if prefer_known_hours else False, not place.activityMatches, groups[place.canonicalId], -place.score))
     if dna is None:
         slots = max(0, limit - len(required))
-        chosen = optional[:slots]
+        if len(optional) > slots:
+            fam_counts: Counter[str] = Counter()
+            for p in required:
+                if fam := dish_family(p):
+                    fam_counts[fam] += 1
+            chosen, deferred_dish = [], []
+            for p in optional:
+                fam = dish_family(p)
+                if fam and fam_counts[fam] >= 2:
+                    deferred_dish.append(p)
+                    continue
+                chosen.append(p)
+                if fam:
+                    fam_counts[fam] += 1
+                if len(chosen) >= slots:
+                    break
+            if len(chosen) < slots:
+                chosen.extend(deferred_dish[: slots - len(chosen)])
+        else:
+            chosen = optional[:slots]
         if min_breakfast > 0 and len(optional) > slots:
             chosen_ids = {p.canonicalId for p in [*required, *chosen]}
             bf_count = sum(1 for p in [*required, *chosen] if _is_breakfast_candidate(p))
             if bf_count < min_breakfast:
-                extra_bf = [
+                bf_candidates = [
                     p for p in optional[slots:]
                     if p.canonicalId not in chosen_ids and _is_breakfast_candidate(p)
-                ][:min_breakfast - bf_count]
+                ]
+                extra_bf = _pick_diverse_dishes(bf_candidates, min_breakfast - bf_count, [*required, *chosen])
                 if extra_bf:
                     keep = []
                     dropped = 0
@@ -177,10 +224,11 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None, min_
             chosen_ids = {p.canonicalId for p in [*required, *chosen]}
             meal_count = sum(1 for p in [*required, *chosen] if venue_kind(p) in {"restaurant", "seafood"})
             if meal_count < min_restaurants:
-                extra_meals = [
+                meal_candidates = [
                     p for p in optional[slots:]
                     if p.canonicalId not in chosen_ids and venue_kind(p) in {"restaurant", "seafood"}
-                ][:min_restaurants - meal_count]
+                ]
+                extra_meals = _pick_diverse_dishes(meal_candidates, min_restaurants - meal_count, [*required, *chosen])
                 if extra_meals:
                     keep = []
                     dropped = 0
@@ -233,20 +281,22 @@ def shortlist(ranked, locked, limit, *, prefer_known_hours=False, dna=None, min_
     if min_breakfast > 0:
         cur_bf = sum(1 for p in [*required, *coverage] if _is_breakfast_candidate(p))
         if cur_bf < min_breakfast:
-            extra_bf = [
+            bf_candidates = [
                 p for p in by_score
                 if p in remaining and _is_breakfast_candidate(p)
-            ][:min_breakfast - cur_bf]
+            ]
+            extra_bf = _pick_diverse_dishes(bf_candidates, min_breakfast - cur_bf, [*required, *coverage])
             for bf in extra_bf:
                 coverage.append(bf)
                 remaining.remove(bf)
     if min_restaurants > 0:
         cur_meals = sum(1 for p in [*required, *coverage] if venue_kind(p) in {"restaurant", "seafood"})
         if cur_meals < min_restaurants:
-            extra_meals = [
+            meal_candidates = [
                 p for p in by_score
                 if p in remaining and venue_kind(p) in {"restaurant", "seafood"}
-            ][:min_restaurants - cur_meals]
+            ]
+            extra_meals = _pick_diverse_dishes(meal_candidates, min_restaurants - cur_meals, [*required, *coverage])
             for meal in extra_meals:
                 coverage.append(meal)
                 remaining.remove(meal)
