@@ -1,6 +1,6 @@
 import type { ChatField, Draft, Place, Preferences, Weights } from './types'
 
-export const emptyDraft = (): Draft => ({ origin: null, region: null, startAt: null, days: null, travelMode: null, tripEnd: 'destination', transport: null, maxOneWayKm: null, budgetVnd: null, travelers: null, partyComposition: null, pace: 'balanced', stopsPerDay: null, activeSessions: ['morning', 'afternoon', 'evening'], dietaryConstraints: [], accessibilityNotes: [], wishes: '', mustVisit: [], avoid: [], budgetHard: false, weights: { vibe: 50, price: 20, reviews: 15, proximity: 15 }, useDemoVideo: false, dayEndHour: 22, vibeMode: 'balanced' })
+export const emptyDraft = (): Draft => ({ origin: null, region: null, startAt: null, days: null, travelMode: null, intercityTransport: null, tripEnd: 'destination', transport: null, maxOneWayKm: null, budgetVnd: null, travelers: null, partyComposition: null, pace: 'balanced', stopsPerDay: null, activeSessions: ['morning', 'afternoon', 'evening'], dietaryConstraints: [], accessibilityNotes: [], wishes: '', mustVisit: [], avoid: [], budgetHard: false, weights: { vibe: 50, price: 20, reviews: 15, proximity: 15 }, useDemoVideo: false, dayEndHour: 22, vibeMode: 'balanced' })
 export const formatEndHour = (hour: number) => hour >= 24 ? `${String(hour - 24).padStart(2, '0')}:00 (đêm${hour > 24 ? ' muộn' : ''})` : `${hour}:00`
 export const vibeModeName = { balanced: 'Cân bằng', strict: 'Theo sát video', flexible: 'Linh hoạt' }
 export const nextDraftField = (d: Draft): ChatField =>
@@ -10,6 +10,14 @@ export const ready = (d: Draft): d is Preferences => nextDraftField(d) === null
 export const maxRoadKm = 3000
 export const km = (value: number) => value.toLocaleString('vi-VN', { maximumFractionDigits: 1 })
 export const modeName = { DRIVE: 'Ô tô', TWO_WHEELER: 'Xe máy', WALK: 'Đi bộ' }
+export const intercityTransportName = {
+  flight: 'Máy bay',
+  train: 'Tàu hỏa',
+  bus: 'Xe khách',
+  ferry: 'Tàu cao tốc / phà',
+  self_drive: 'Tự lái / đi phượt',
+  skip: 'Bỏ qua',
+} as const
 export const transportName = { self: 'Tự túc', booked: 'Đặt xe', rental: 'Thuê xe tự lái' }
 export const weightLabels = {
   vibe: 'Giống trải nghiệm video', price: 'Chi phí', reviews: 'Đánh giá', proximity: 'Khoảng cách',

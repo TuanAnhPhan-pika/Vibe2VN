@@ -18,7 +18,7 @@ def test_multipart_generate_and_provider_truth():
 
 def test_chat_collects_and_validates_fields():
     draft = {}
-    answers = [('origin', 'TP.HCM'), ('region', 'Vũng Tàu'), ('startAt', '23/11/2026 07:00'), ('days', '1 ngày'), ('travelMode', 'Ô tô'), ('budgetVnd', '1,5 triệu'), ('travelers', '2 người')]
+    answers = [('origin', 'TP.HCM'), ('region', 'Vũng Tàu'), ('startAt', '23/11/2026 07:00'), ('days', '1 ngày'), ('travelMode', 'Ô tô'), ('transport', 'Tự túc (xe riêng)'), ('budgetVnd', '1,5 triệu'), ('travelers', '2 người')]
     for field, answer in answers:
         result = client.post('/api/chat', json={'message': answer, 'draft': draft, 'field': field})
         assert result.status_code == 200, result.text
@@ -68,9 +68,14 @@ def test_transport_choice_in_chat_defaults_and_skips_kilometer_limit():
         "message": "Ô tô", "field": "travelMode",
         "draft": {"origin": "TP.HCM", "region": "Vũng Tàu", "startAt": "2026-11-28T07:00:00+07:00", "days": 1, "budgetVnd": 1500000, "travelers": 2},
     }).json()
-    assert first["draft"]["transport"]["method"] == "self"
-    assert first["nextField"] is None
-    assert first["readyToPlan"] is True
+    assert first["nextField"] == "transport"
+    assert first["suggestions"] == ["Tự túc (xe riêng)", "Thuê xe tự lái", "Đặt xe / taxi", "Bỏ qua"]
+    second = client.post("/api/chat", json={
+        "message": "Bỏ qua", "field": "transport", "draft": first["draft"],
+    }).json()
+    assert second["draft"]["transport"]["method"] == "self"
+    assert second["nextField"] is None
+    assert second["readyToPlan"] is True
 
     skip = client.post("/api/chat", json={
         "message": "Bỏ qua", "field": "startAt",

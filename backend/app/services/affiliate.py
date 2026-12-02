@@ -6,6 +6,7 @@ import unicodedata
 import urllib.parse
 
 from app.config import Settings
+from app.domain.geo_filter import is_airport_island, is_island_destination
 from app.providers.serpapi_places import SerpApiPlaces
 from app.schemas import (
     AffiliateOffer,
@@ -53,40 +54,40 @@ def classify_luxury_tier(prefs: Preferences) -> tuple[LuxuryTier, str]:
     return "Xa hoa", "khách sạn 5 sao resort cao cấp"
 
 
-def build_timeline_milestones(
+def _build_intercity_links(
     settings: Settings,
-    prefs: Preferences,
-    trip_distance_km: float | None = None,
-) -> list[TimelineBookingMilestone]:
-    """Build inline departure & arrival rental milestones; empty when self-driving."""
-    transport_method = prefs.transport.method if prefs.transport else "self"
-    if transport_method == "self":
-        return []
-
+    mode: str,
+    origin_plain: str,
+    region_plain: str,
+) -> list[BookingLink]:
     pub_id = settings.accesstrade_pub_id.strip()
-    origin_plain = _plain(prefs.origin)
-    region_plain = _plain(prefs.region)
-    intercity = origin_plain != region_plain or (trip_distance_km or 0) > 25
-    is_island = any(hint in region_plain for hint in _ISLAND_HINTS)
-    milestones: list[TimelineBookingMilestone] = []
-
-    origin_label = _title_place(prefs.origin)
-    region_label = _title_place(prefs.region)
-    if intercity:
-        dep_links: list[BookingLink] = []
-        use_flight = (trip_distance_km or 0) >= 250 or is_island
-        if use_flight and pub_id and settings.accesstrade_gotadi_campaign_id:
-            dep_links.append(
-                BookingLink(
-                    partner="Gotadi",
-                    label="Đặt lịch",
-                    url=accesstrade_deeplink(
-                        pub_id,
-                        settings.accesstrade_gotadi_campaign_id,
-                        "https://www.gotadi.com/du-lich/",
-                    ),
-                )
-            )
+    links: list[BookingLink] = []
+    if mode == "flight":
+        if pub_id and settings.accesstrade_traveloka_campaign_id:
+            links.append(BookingLink(
+                partner="Traveloka",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_traveloka_campaign_id, "https://www.traveloka.com/vi-vn/flight"),
+            ))
+        if pub_id and settings.accesstrade_trip_campaign_id:
+            links.append(BookingLink(
+                partner="Trip.com",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_trip_campaign_id, "https://vn.trip.com/flights/?locale=vi-vn"),
+            ))
+        if pub_id and settings.accesstrade_gotadi_campaign_id:
+            links.append(BookingLink(
+                partner="Gotadi",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_gotadi_campaign_id, "https://www.gotadi.com/du-lich/"),
+            ))
+        if pub_id and settings.accesstrade_bestprice_campaign_id:
+            links.append(BookingLink(
+                partner="BestPrice",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_bestprice_campaign_id, "https://www.bestprice.vn/ve-may-bay"),
+            ))
+    elif mode == "bus":
         if pub_id and settings.accesstrade_haivan_campaign_id and any(
             corridor in f"{origin_plain} {region_plain}" for corridor in _HAIVAN_CORRIDORS
         ):
@@ -95,43 +96,161 @@ def build_timeline_milestones(
                 if "vung tau" in f"{origin_plain} {region_plain}"
                 else "https://haivan.com/"
             )
-            dep_links.append(
-                BookingLink(
-                    partner="Hải Vân",
-                    label="Đặt lịch",
-                    url=accesstrade_deeplink(pub_id, settings.accesstrade_haivan_campaign_id, haivan_target),
-                )
-            )
+            links.append(BookingLink(
+                partner="Hải Vân",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_haivan_campaign_id, haivan_target),
+            ))
         if pub_id and settings.accesstrade_traveloka_campaign_id:
-            dep_links.append(
-                BookingLink(
-                    partner="Traveloka",
-                    label="Đặt lịch",
-                    url=accesstrade_deeplink(
-                        pub_id,
-                        settings.accesstrade_traveloka_campaign_id,
-                        "https://www.traveloka.com/vi-vn/bus-and-shuttle",
-                    ),
+            links.append(BookingLink(
+                partner="Traveloka",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_traveloka_campaign_id, "https://www.traveloka.com/vi-vn/bus-and-shuttle"),
+            ))
+    elif mode == "train":
+        if pub_id and settings.accesstrade_trip_campaign_id:
+            links.append(BookingLink(
+                partner="Trip.com",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_trip_campaign_id, "https://vn.trip.com/trains/?locale=vi-vn"),
+            ))
+        if pub_id and settings.accesstrade_traveloka_campaign_id:
+            links.append(BookingLink(
+                partner="Traveloka",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_traveloka_campaign_id, "https://www.traveloka.com/vi-vn/"),
+            ))
+        if settings.klook_affiliate_url.strip():
+            links.append(BookingLink(partner="Klook", label="Đặt vé", url=settings.klook_affiliate_url.strip()))
+    elif mode == "ferry":
+        if settings.klook_affiliate_url.strip():
+            links.append(BookingLink(partner="Klook", label="Đặt vé", url=settings.klook_affiliate_url.strip()))
+        if pub_id and settings.accesstrade_bestprice_campaign_id:
+            links.append(BookingLink(
+                partner="BestPrice",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_bestprice_campaign_id, "https://www.bestprice.vn/"),
+            ))
+        if pub_id and settings.accesstrade_traveloka_campaign_id:
+            links.append(BookingLink(
+                partner="Traveloka",
+                label="Đặt vé",
+                url=accesstrade_deeplink(pub_id, settings.accesstrade_traveloka_campaign_id, "https://www.traveloka.com/vi-vn/activities"),
+            ))
+    return links
+
+
+def build_timeline_milestones(
+    settings: Settings,
+    prefs: Preferences,
+    trip_distance_km: float | None = None,
+) -> list[TimelineBookingMilestone]:
+    """Build inline departure & arrival rental milestones; empty when self-driving."""
+    transport_method = prefs.transport.method if prefs.transport else "self"
+    intercity_mode = prefs.intercityTransport
+    if intercity_mode == "self_drive":
+        return []
+    if intercity_mode is None and transport_method == "self":
+        return []
+
+    pub_id = settings.accesstrade_pub_id.strip()
+    origin_plain = _plain(prefs.origin)
+    region_plain = _plain(prefs.region)
+    intercity = origin_plain != region_plain or (trip_distance_km or 0) > 25
+    is_island = is_island_destination(prefs.region)
+    milestones: list[TimelineBookingMilestone] = []
+
+    origin_label = _title_place(prefs.origin)
+    region_label = _title_place(prefs.region)
+    if intercity:
+        if intercity_mode in ("flight", "train", "bus", "ferry"):
+            dep_links = _build_intercity_links(settings, intercity_mode, origin_plain, region_plain)
+            if dep_links:
+                if intercity_mode == "flight":
+                    title = f"Đặt vé máy bay {origin_label} → {region_label}"
+                    subtitle = "Chọn chuyến bay nội địa phù hợp khung giờ khởi hành"
+                elif intercity_mode == "bus":
+                    title = f"Đặt vé xe khách {origin_label} → {region_label}"
+                    subtitle = "Xe ghế ngồi, giường nằm hoặc limousine khởi hành từ điểm đi"
+                elif intercity_mode == "train":
+                    title = f"Đặt vé tàu hỏa {origin_label} → {region_label}"
+                    subtitle = "Kiểm tra giờ tàu Bắc–Nam hoặc tuyến địa phương phù hợp ngày khởi hành"
+                else:
+                    title = f"Vé tàu cao tốc / phà ra {region_label}"
+                    subtitle = (
+                        "Kiểm tra lịch tàu theo thời tiết/thủy triều tại cảng (Superdong, Phú Quốc Express…) hoặc đặt combo đưa đón"
+                        if is_island and not is_airport_island(prefs.region)
+                        else "Đặt vé tàu cao tốc / phà hoặc combo trung chuyển ra đảo"
+                    )
+                milestones.append(
+                    TimelineBookingMilestone(
+                        stage="departure",
+                        category=intercity_mode,
+                        title=title,
+                        subtitle=subtitle,
+                        links=dep_links,
+                    )
                 )
-            )
-        if dep_links:
-            milestones.append(
-                TimelineBookingMilestone(
-                    stage="departure",
-                    category="flight" if use_flight else "bus",
-                    title=(
-                        f"Vé máy bay / xe khách {origin_label} → {region_label}"
-                        if use_flight
-                        else f"Đặt vé xe khách {origin_label} → {region_label}"
-                    ),
-                    subtitle=(
-                        "Chọn chuyến bay nội địa hoặc xe đường dài phù hợp giờ khởi hành"
-                        if use_flight
-                        else "Xe ghế ngồi, giường nằm hoặc limousine khởi hành từ điểm đi"
-                    ),
-                    links=dep_links,
+        elif transport_method != "self":
+            dep_links: list[BookingLink] = []
+            use_flight = (trip_distance_km or 0) >= 250 or is_island
+            if use_flight and pub_id and settings.accesstrade_gotadi_campaign_id:
+                dep_links.append(
+                    BookingLink(
+                        partner="Gotadi",
+                        label="Đặt lịch",
+                        url=accesstrade_deeplink(
+                            pub_id,
+                            settings.accesstrade_gotadi_campaign_id,
+                            "https://www.gotadi.com/du-lich/",
+                        ),
+                    )
                 )
-            )
+            if pub_id and settings.accesstrade_haivan_campaign_id and any(
+                corridor in f"{origin_plain} {region_plain}" for corridor in _HAIVAN_CORRIDORS
+            ):
+                haivan_target = (
+                    "https://haivan.com/xe-khach/vung-tau/tan-son-nhat"
+                    if "vung tau" in f"{origin_plain} {region_plain}"
+                    else "https://haivan.com/"
+                )
+                dep_links.append(
+                    BookingLink(
+                        partner="Hải Vân",
+                        label="Đặt lịch",
+                        url=accesstrade_deeplink(pub_id, settings.accesstrade_haivan_campaign_id, haivan_target),
+                    )
+                )
+            if pub_id and settings.accesstrade_traveloka_campaign_id:
+                dep_links.append(
+                    BookingLink(
+                        partner="Traveloka",
+                        label="Đặt lịch",
+                        url=accesstrade_deeplink(
+                            pub_id,
+                            settings.accesstrade_traveloka_campaign_id,
+                            "https://www.traveloka.com/vi-vn/bus-and-shuttle",
+                        ),
+                    )
+                )
+            if dep_links:
+                milestones.append(
+                    TimelineBookingMilestone(
+                        stage="departure",
+                        category="flight" if use_flight else "bus",
+                        title=(
+                            f"Vé máy bay / xe khách {origin_label} → {region_label}"
+                            if use_flight
+                            else f"Đặt vé xe khách {origin_label} → {region_label}"
+                        ),
+                        subtitle=(
+                            "Chọn chuyến bay nội địa hoặc xe đường dài phù hợp giờ khởi hành"
+                            if use_flight
+                            else "Xe ghế ngồi, giường nằm hoặc limousine khởi hành từ điểm đi"
+                        ),
+                        links=dep_links,
+                    )
+                )
 
     if transport_method == "rental":
         rental_links: list[BookingLink] = []

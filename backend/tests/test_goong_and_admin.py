@@ -257,12 +257,14 @@ def test_chat_preprocesses_island_destination_from_mainland():
     from app.services.chat import chat
 
     req = ChatRequest(
-        message="đi Phú Quốc 3 ngày từ TP.HCM bằng xe máy",
-        draft=ChatDraft(),
+        message="đi Phú Quốc 3 ngày từ TP.HCM",
+        draft=ChatDraft(startAt="2026-11-28T07:00:00+07:00"),
     )
     res = chat(req)
-    assert "tuyến đảo" in res["reply"].lower()
-    assert "Xuất phát tại Phú Quốc" in res["suggestions"]
+    assert res["draft"]["origin"] == "TP.HCM"
+    assert res["draft"]["region"] == "Phú Quốc"
+    assert res["nextField"] == "intercityTransport"
+    assert res["suggestions"] == ["Máy bay", "Tàu cao tốc / phà", "Bỏ qua"]
 
 
 
@@ -703,10 +705,10 @@ async def test_chat_llm_guardrails_fast_path_and_admin_toggle(monkeypatch):
     partial_draft = ChatDraft(origin="TP.HCM", region="Nha Trang", days=3)
     r_partial = await chat_llm.chat_with_llm(ChatRequest(message="Ngày mai 2h chiều", draft=partial_draft, field="startAt"), st)
     assert r_partial["readyToPlan"] is False
-    assert r_partial["nextField"] == "travelMode"
+    assert r_partial["nextField"] == "intercityTransport"
     assert "đầy đủ thông tin" not in r_partial["reply"].lower()
     assert "phương tiện" in r_partial["reply"].lower()
-    assert r_partial["suggestions"] == ["Ô tô", "Xe máy", "Bỏ qua"]
+    assert r_partial["suggestions"] == ["Máy bay", "Tàu hỏa", "Xe khách", "Tự lái / đi phượt", "Bỏ qua"]
 
     # 6. Admin config allows switching chat_provider
     monkeypatch.setattr("app.main.settings.admin_secret", "")
@@ -729,3 +731,50 @@ def test_admin_config_requires_secret_when_configured(monkeypatch):
     res = client.get("/api/admin/config", headers={"X-Admin-Token": "super-secret-123"})
     assert res.status_code == 200
     assert "chat_provider" in res.json()
+
+
+def test_goong_maptiles_style_splits_and_fails_over_keys(monkeypatch):
+    from fastapi.testclient import TestClient
+    import httpx
+    import app.main as main_mod
+
+    seen_keys: list[str] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self.is_success = 200 <= status_code < 300
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None):
+            key = (params or {}).get("api_key", "")
+            seen_keys.append(key)
+            if key == "bad_key":
+                return FakeResp(403, {"error": "forbidden"})
+            return FakeResp(200, {"version": 8, "sources": {}, "layers": []})
+
+    main_mod._GOONG_STYLE_CACHE.clear()
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(
+        main_mod,
+        "settings",
+        main_mod.settings.model_copy(update={"goong_maptiles_key": "bad_key, good_key"}),
+    )
+    client = TestClient(main_mod.app)
+    res = client.get("/api/map/goong-style")
+    assert res.status_code == 200
+    assert res.json()["version"] == 8
+    assert seen_keys == ["bad_key", "good_key"]

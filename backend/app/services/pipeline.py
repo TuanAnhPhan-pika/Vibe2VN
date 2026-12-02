@@ -2,7 +2,15 @@ from datetime import datetime, time, timedelta, timezone
 
 from app.config import Settings
 from app.domain.experience import venue_kind
-from app.domain.geo_filter import GeoFilter, GeoOrigin, TripRoute, filter_by_road, require_maps
+from app.domain.geo_filter import (
+    INTERCITY_TRANSPORT_LABELS,
+    GeoFilter,
+    GeoOrigin,
+    TripRoute,
+    filter_by_road,
+    require_maps,
+    uses_intercity_transfer,
+)
 from app.domain.matcher import budget_candidates, filter_avoided, rank, shortlist
 from app.domain.planner import schedule
 from app.domain.route_opening_check import has_provider_failure, pair_matrix
@@ -34,7 +42,7 @@ from app.timezones import VN
 def _validate_day_window(prefs: Preferences, *, trip: TripRoute | None = None) -> None:
     day_start = prefs.startAt.astimezone(VN)
     day_end = day_start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=prefs.dayEndHour)
-    is_intercity_stay = prefs.tripEnd == "destination" and plain(prefs.origin) != plain(prefs.region)
+    is_intercity_stay = (prefs.tripEnd == "destination" or uses_intercity_transfer(prefs)) and plain(prefs.origin) != plain(prefs.region)
     if trip is None:
         if not is_intercity_stay and day_start >= day_end:
             raise PlannerError(
@@ -45,7 +53,7 @@ def _validate_day_window(prefs: Preferences, *, trip: TripRoute | None = None) -
             )
         return
     if is_intercity_stay:
-        est_arrival = day_start + timedelta(seconds=trip.distance.durationSeconds)
+        est_arrival = day_start + timedelta(seconds=trip.distance.durationSeconds) if trip.distance is not None else day_start
         if est_arrival.date() == day_start.date() and day_start >= day_end:
             raise PlannerError(
                 "INVALID_DAY_WINDOW",
@@ -112,7 +120,7 @@ class Pipeline:
 
     async def check_trip(self, prefs: Preferences) -> TripRoute:
         trip = await self.geo.resolve_trip(prefs)
-        if trip.distance.distanceMeters > prefs.maxOneWayKm * 1000:
+        if trip.distance is not None and trip.distance.distanceMeters > prefs.maxOneWayKm * 1000:
             km = trip.distance.distanceMeters / 1000
             raise PlannerError(
                 "LIMIT_BELOW_DESTINATION",
@@ -131,30 +139,44 @@ class Pipeline:
         trip = trip or await self.check_trip(prefs)  # C
         _validate_day_window(prefs, trip=trip)
         start_vn = prefs.startAt.astimezone(VN)
-        is_intercity_stay = prefs.tripEnd == "destination" and plain(prefs.origin) != plain(prefs.region)
-        trip_arrival = (start_vn + timedelta(seconds=trip.distance.durationSeconds)) if is_intercity_stay else None
+        intercity_transfer = uses_intercity_transfer(prefs)
+        is_intercity_stay = (prefs.tripEnd == "destination" or intercity_transfer) and plain(prefs.origin) != plain(prefs.region)
+        trip_arrival = (
+            (start_vn + timedelta(seconds=trip.distance.durationSeconds))
+            if (is_intercity_stay and trip.distance is not None)
+            else None
+        )
         window_prefs = (
             prefs.model_copy(update={"startAt": datetime.combine(trip_arrival.date(), time(7, 0), VN)})
             if trip_arrival is not None and trip_arrival.date() > start_vn.date()
             else prefs
         )
-        origin = GeoOrigin(trip.origin.id, trip.origin.location)
+        anchor = (
+            GeoOrigin(trip.destination.id, trip.destination.location)
+            if intercity_transfer
+            else GeoOrigin(trip.origin.id, trip.origin.location)
+        )
         if place_ids is None:
             pool, warnings = await self.place_pool.discover(
-                window_prefs, dna, intent, origin, destination=trip.destination.location,
+                window_prefs, dna, intent, anchor, destination=trip.destination.location,
             )
         else:
             pool, failures = await self.place_pool.details(place_ids, window_prefs)
             warnings = [f"Không lấy được chi tiết: {pid}." for pid in failures]
+        if intercity_transfer:
+            mode_label = INTERCITY_TRANSPORT_LABELS.get(prefs.intercityTransport or "", "phương tiện liên tỉnh")
+            warnings.append(
+                f"Lịch trình tính tuyến đường bộ nội vùng tại {prefs.region}; chặng di chuyển từ {prefs.origin} bằng {mode_label} chưa bao gồm giờ chạy và giá vé thực tế."
+            )
         provider_partial = bool(warnings)
 
-        pool = [place for place in pool if place.canonicalId != origin.place_id]
+        pool = [place for place in pool if place.canonicalId != anchor.place_id]
         package_locks = {name for name in intent.must_visit if name.startswith("viator:")}
         locked = resolve_locked([name for name in intent.must_visit if name not in package_locks], pool, region=prefs.region)
         pool = filter_avoided(pool, intent.avoid, locked, dietary_constraints=prefs.dietaryConstraints)
-        destination_id = trip.destination.id if prefs.tripEnd == "destination" else None
-        initial_matrix = await self.geo.origin_matrix(origin.place_id, pool, prefs, destination_id=destination_id)
-        pool, geo_warnings = filter_by_road(pool, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
+        destination_id = trip.destination.id if (prefs.tripEnd == "destination" or intercity_transfer) else None
+        initial_matrix = await self.geo.origin_matrix(anchor.place_id, pool, prefs, destination_id=destination_id)
+        pool, geo_warnings = filter_by_road(pool, anchor.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
         warnings.extend(geo_warnings)
 
         if place_ids is None and not self.settings.demo_provider:
@@ -165,17 +187,17 @@ class Pipeline:
             if need_food or need_explore:
                 extra = await self.place_pool.top_up_discover(
                     window_prefs,
-                    {p.canonicalId for p in pool} | {origin.place_id},
+                    {p.canonicalId for p in pool} | {anchor.place_id},
                     trip.destination.location,
                     need_food=need_food,
                     need_explore=need_explore,
                 )
                 extra = filter_avoided(extra, intent.avoid, locked, dietary_constraints=prefs.dietaryConstraints)
                 if extra:
-                    extra_matrix = await self.geo.origin_matrix(origin.place_id, extra, prefs, destination_id=destination_id)
+                    extra_matrix = await self.geo.origin_matrix(anchor.place_id, extra, prefs, destination_id=destination_id)
                     initial_matrix.update(extra_matrix)
                     extra_valid, extra_geo_warnings = filter_by_road(
-                        extra, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id,
+                        extra, anchor.place_id, initial_matrix, prefs, locked, destination_id=destination_id,
                     )
                     warnings.extend(extra_geo_warnings)
                     pool.extend(extra_valid)
@@ -187,7 +209,7 @@ class Pipeline:
         else:
             if place_ids is not None:
                 await self.place_pool.add_evidence(pool, window_prefs, locked=locked)
-                pool, more_warnings = filter_by_road(pool, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
+                pool, more_warnings = filter_by_road(pool, anchor.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
                 warnings.extend(more_warnings)
             pool, budget_warnings = budget_candidates(pool, prefs, locked)
             warnings.extend(budget_warnings)
@@ -233,10 +255,10 @@ class Pipeline:
                 warnings.append(f"Không lấy được chi tiết {len(errors)} địa điểm; đã loại khỏi lịch.")
             if locked - {p.canonicalId for p in selected}:
                 raise PlannerError("MUST_VISIT_DETAILS_UNAVAILABLE", "Chưa xác minh được chi tiết điểm bắt buộc. Hãy thử lại; điểm này chưa bị xóa khỏi yêu cầu.")
-            selected, more_warnings = filter_by_road(selected, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
+            selected, more_warnings = filter_by_road(selected, anchor.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
             warnings.extend(more_warnings)
             await self.place_pool.add_evidence(selected, window_prefs, locked=locked)
-            selected, closure_warnings = filter_by_road(selected, origin.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
+            selected, closure_warnings = filter_by_road(selected, anchor.place_id, initial_matrix, prefs, locked, destination_id=destination_id)
             warnings.extend(closure_warnings)
             selected, budget_warnings = budget_candidates(selected, prefs, locked)
             warnings.extend(budget_warnings)
@@ -270,18 +292,18 @@ class Pipeline:
                 raise PlannerError("MUST_VISIT_CONFLICT", "Gói bắt buộc chưa xác minh được cho chuyến đi này.")
             if packages:
                 self.place_pool.places.locations.update({place.canonicalId: place.location for place in packages})
-                package_routes = await self.geo.origin_matrix(origin.place_id, packages, prefs)
-                packages, package_warnings = filter_by_road(packages, origin.place_id, package_routes, prefs, package_locks)
+                package_routes = await self.geo.origin_matrix(anchor.place_id, packages, prefs)
+                packages, package_warnings = filter_by_road(packages, anchor.place_id, package_routes, prefs, package_locks)
                 warnings += package_warnings
                 selected = rank([*selected, *packages], dna, prefs, intent.soft_tags)
                 locked |= package_locks
-        matrix = await pair_matrix(self.routes, origin.place_id, selected, prefs, destination_id)  # F
+        matrix = await pair_matrix(self.routes, anchor.place_id, selected, prefs, destination_id)  # F
         route_partial = has_provider_failure(initial_matrix, matrix)
         if route_partial:
             warnings.append("Không lấy được một phần ma trận tuyến từ nhà cung cấp.")
         try:
             days, totals, planning_warnings, explanations = await schedule(  # G
-                selected, prefs, locked, origin.place_id, self.routes, matrix,
+                selected, prefs, locked, anchor.place_id, self.routes, matrix,
                 destination_id=destination_id, trip_arrival=trip_arrival,
             )
         except PlannerError as error:

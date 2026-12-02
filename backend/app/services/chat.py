@@ -1,5 +1,6 @@
 import re
 from datetime import datetime, timedelta
+from app.domain.geo_filter import is_airport_island, is_island_destination
 from app.services.intent_parser import plain
 from app.schemas import MAX_ROAD_KM, ChatDraft, MustVisitTiming, PartyComposition, Preferences, Transport
 from app.timezones import VN
@@ -201,8 +202,66 @@ def _next_unasked_must_visit(draft: ChatDraft) -> str | None:
     return None
 
 
+def _needs_intercity_transport(draft: ChatDraft) -> bool:
+    return bool(
+        draft.origin
+        and draft.region
+        and plain(draft.origin) != plain(draft.region)
+        and draft.intercityTransport is None
+        and draft.travelMode is None
+    )
+
+
+def _parse_intercity_transport(text: str) -> str | None:
+    if any(k in text for k in ("may bay", "chuyen bay", "hang khong", "bay ra", "bay den", "bay tu")):
+        return "flight"
+    if any(k in text for k in ("tau hoa", "xe lua", "duong sat")):
+        return "train"
+    if any(k in text for k in ("xe khach", "limousine", "giuong nam", "nha xe")):
+        return "bus"
+    if any(k in text for k in ("tau cao toc", "pha", "tau thuy", "cano", "ca no")):
+        return "ferry"
+    if any(k in text for k in ("tu lai / di phuot", "tu lai", "di phuot", "xe rieng")):
+        return "self_drive"
+    return None
+
+
+def question_for_field(field: str | None, draft: ChatDraft) -> tuple[str, list[str]]:
+    if field == "intercityTransport":
+        region_label = draft.region or "điểm đến"
+        question = f"Bạn dự định đến {region_label} bằng phương tiện nào?"
+        if is_airport_island(draft.region):
+            return question, ["Máy bay", "Tàu cao tốc / phà", "Bỏ qua"]
+        if is_island_destination(draft.region):
+            return question, ["Tàu cao tốc / phà", "Bỏ qua"]
+        return question, ["Máy bay", "Tàu hỏa", "Xe khách", "Tự lái / đi phượt", "Bỏ qua"]
+    if field == "travelMode":
+        if draft.intercityTransport in {"flight", "train", "bus", "ferry"}:
+            region_label = draft.region or "nơi đến"
+            return (
+                f"Khi tới {region_label}, bạn dự định di chuyển giữa các điểm bằng gì?",
+                ["Thuê xe máy", "Thuê ô tô tự lái", "Taxi / đặt xe", "Đi bộ", "Bỏ qua"],
+            )
+        if draft.intercityTransport == "self_drive":
+            return "Bạn tự lái ô tô hay chạy xe máy?", ["Ô tô", "Xe máy", "Bỏ qua"]
+    if field == "transport":
+        vehicle = "xe máy" if draft.travelMode == "TWO_WHEELER" else "ô tô"
+        return (
+            f"Bạn dự định đi {vehicle} theo hình thức nào?",
+            ["Tự túc (xe riêng)", "Thuê xe tự lái", "Đặt xe / taxi", "Bỏ qua"],
+        )
+    return QUESTIONS.get(field or "", ("Hãy nhập mong muốn ngắn gọn.", []))
+
+
 def next_field(draft):
-    return next((key for key in QUESTIONS if getattr(draft, key) is None), None)
+    for key in QUESTIONS:
+        if key == "travelMode" and _needs_intercity_transport(draft):
+            return "intercityTransport"
+        if getattr(draft, key) is None:
+            return key
+        if key == "travelMode" and draft.travelMode in ("DRIVE", "TWO_WHEELER") and draft.transport is None:
+            return "transport"
+    return None
 
 
 def parse_date(text):
@@ -382,17 +441,22 @@ def _apply_multi_fields(message: str, text: str, draft: ChatDraft) -> list[str]:
     if dietary != draft.dietaryConstraints:
         draft.dietaryConstraints = dietary
         updated.append("dietaryConstraints")
+    if ic_mode := _parse_intercity_transport(text):
+        draft.intercityTransport = ic_mode
+        if ic_mode == "self_drive":
+            draft.transport = Transport(method="self")
+        updated.append("intercityTransport")
     if mode := next((v for words, v in [(("xe may", "motorbike"), "TWO_WHEELER"), (("o to", "xe hoi", "car"), "DRIVE"), (("di bo", "walk"), "WALK")] if any(w in text for w in words)), None):
         if mode != draft.travelMode:
             draft.maxOneWayKm = None
         draft.travelMode = mode
-        if mode != "WALK" and draft.transport is None:
-            draft.transport = Transport(method="self")
         updated.append("travelMode")
-    if any(w in text for w in ("thue xe tu lai", "thue tu lai")):
+    if any(w in text for w in ("thue xe may", "thue o to", "thue xe tu lai", "thue tu lai", "thue xe")):
         draft.transport = Transport(method="rental")
-    elif any(w in text for w in ("dat xe", "taxi", "xe khach", "limousine", "may bay")):
+    elif any(w in text for w in ("dat xe", "taxi", "grab")):
         draft.transport = Transport(method="booked")
+    elif any(w in text for w in ("tu tuc", "xe rieng", "xe nha")):
+        draft.transport = Transport(method="self")
     if budget := _extract_budget(text):
         draft.budgetVnd = budget
         updated.append("budgetVnd")
@@ -483,9 +547,19 @@ def chat(request):
                     draft.startAt = parse_date("ngày mai 07:00")
                 elif field == "days":
                     draft.days = 2
+                elif field == "intercityTransport":
+                    draft.intercityTransport = "skip"
                 elif field == "travelMode":
                     draft.travelMode = "DRIVE"
-                    draft.transport = draft.transport or Transport(method="self")
+                    if draft.intercityTransport in {"flight", "train", "bus", "ferry"}:
+                        draft.transport = Transport(method="booked")
+                    else:
+                        draft.transport = draft.transport or Transport(method="self")
+                elif field == "transport":
+                    if draft.intercityTransport in {"flight", "train", "bus", "ferry"}:
+                        draft.transport = Transport(method="booked")
+                    else:
+                        draft.transport = Transport(method="self")
                 elif field == "budgetVnd":
                     draft.budgetVnd = 2_000_000 * max(1, draft.days or 1)
                 elif field == "travelers":
@@ -498,6 +572,8 @@ def chat(request):
                 if m_origin:
                     draft.origin = m_origin.group(1).strip()
                     draft.maxOneWayKm = None
+                    if draft.origin and draft.region and plain(draft.origin) == plain(draft.region):
+                        draft.intercityTransport = None
             elif is_multi and (multi_hits := _apply_multi_fields(message, text, draft)):
                 _ = multi_hits
             elif field in ("origin", "region"):
@@ -506,21 +582,43 @@ def chat(request):
                 if message != getattr(draft, field):
                     draft.maxOneWayKm = None
                 setattr(draft, field, message)
+                if draft.origin and draft.region and plain(draft.origin) == plain(draft.region):
+                    draft.intercityTransport = None
             elif field == "startAt":
                 draft.startAt = parse_date(message)
-            elif field == "travelMode":
-                if not mode:
+            elif field == "intercityTransport":
+                ic_mode = _parse_intercity_transport(text)
+                if not ic_mode:
                     raise ValueError()
-                if mode != draft.travelMode:
-                    draft.maxOneWayKm = None
-                    draft.transport = None
-                draft.travelMode = mode
-            elif field == "transport":
-                if any(word in text for word in ("thue xe tu lai", "thue tu lai")):
-                    draft.transport = Transport(method="rental")
-                elif any(word in text for word in ("tu tuc", "xe rieng", "tu lai")):
+                draft.intercityTransport = ic_mode
+                if ic_mode == "self_drive":
                     draft.transport = Transport(method="self")
-                elif any(word in text for word in ("dat xe", "thue xe", "taxi")):
+            elif field == "travelMode":
+                if any(w in text for w in ("thue xe may",)):
+                    draft.travelMode = "TWO_WHEELER"
+                    draft.transport = Transport(method="rental")
+                    draft.maxOneWayKm = None
+                elif any(w in text for w in ("thue o to", "thue xe tu lai", "thue tu lai")):
+                    draft.travelMode = "DRIVE"
+                    draft.transport = Transport(method="rental")
+                    draft.maxOneWayKm = None
+                elif any(w in text for w in ("taxi", "dat xe")):
+                    draft.travelMode = "DRIVE"
+                    draft.transport = Transport(method="booked")
+                    draft.maxOneWayKm = None
+                else:
+                    if not mode:
+                        raise ValueError()
+                    if mode != draft.travelMode:
+                        draft.maxOneWayKm = None
+                        draft.transport = None
+                    draft.travelMode = mode
+            elif field == "transport":
+                if any(word in text for word in ("thue xe tu lai", "thue tu lai", "thue xe", "thue xe may", "thue o to")):
+                    draft.transport = Transport(method="rental")
+                elif any(word in text for word in ("tu tuc", "xe rieng", "tu lai", "xe nha")):
+                    draft.transport = Transport(method="self")
+                elif any(word in text for word in ("dat xe", "taxi", "grab")):
                     draft.transport = Transport(method="booked")
                 else:
                     raise ValueError()
@@ -564,37 +662,19 @@ def chat(request):
                 "suggestions": ["Tự động (linh hoạt)", "Buổi sáng", "Buổi trưa", "Buổi chiều", "Buổi tối"],
                 "readyToPlan": False,
             }
-        question, suggestions = QUESTIONS.get(field, ("Hãy nhập mong muốn ngắn gọn.", []))
+        question, suggestions = question_for_field(field, request.draft)
         return {"reply": f"Mình chưa đọc được giá trị phù hợp. {question}", "draft": request.draft.model_dump(), "nextField": field, "suggestions": suggestions, "readyToPlan": False}
-    ISLAND_REGIONS = ("phu quoc", "con dao", "ly son", "cat ba", "nam du", "phu quy")
-    island_note = ""
-    island_suggestion: list[str] = []
-    if (
-        draft.origin
-        and draft.region
-        and plain(draft.origin) != plain(draft.region)
-        and any(k in plain(draft.region) for k in ISLAND_REGIONS)
-        and draft.travelMode != "WALK"
-    ):
-        island_note = (
-            f"Lưu ý: {draft.region} là tuyến đảo, không có đường bộ trực tiếp từ {draft.origin}. "
-            f"Nếu bạn bay hoặc đi tàu tới nơi rồi mới thuê xe, hãy chọn “Xuất phát tại {draft.region}” nhé.\n\n"
-        )
-        island_suggestion = [f"Xuất phát tại {draft.region}"]
 
-    if draft.travelMode and draft.travelMode != "WALK" and draft.transport is None:
-        draft.transport = Transport(method="self")
     field = next_field(draft)
     if field:
-        question, suggestions = QUESTIONS[field]
-        merged_suggestions = [*island_suggestion, *[s for s in suggestions if s not in island_suggestion]]
-        return {"reply": f"{island_note}{question}", "draft": draft.model_dump(), "nextField": field, "suggestions": merged_suggestions, "readyToPlan": False}
+        question, suggestions = question_for_field(field, draft)
+        return {"reply": question, "draft": draft.model_dump(), "nextField": field, "suggestions": suggestions, "readyToPlan": False}
     if pending_place := _next_unasked_must_visit(draft):
         day_hint = f" và ngày mấy (1–{draft.days})" if (draft.days or 1) > 1 else ""
         timing_suggestions = ["Tự động (linh hoạt)", "Buổi sáng", "Buổi trưa", "Buổi chiều", "Buổi tối"]
         return {
             "reply": (
-                f"{island_note}Bạn muốn ghé điểm bắt buộc “{pending_place}” vào khung giờ nào{day_hint}? "
+                f"Bạn muốn ghé điểm bắt buộc “{pending_place}” vào khung giờ nào{day_hint}? "
                 "Bạn có thể chọn buổi, nhập giờ cụ thể (vd 16:30 hoặc Ngày 2 16:30), hoặc chọn Tự động để mình tự sắp xếp hợp lý."
             ),
             "draft": draft.model_dump(),
@@ -608,12 +688,12 @@ def chat(request):
     diet_norm = {plain(d) for d in (draft.dietaryConstraints or [])}
     skip_or_veg = "skip_all_meals" in diet_norm or "vegetarian" in diet_norm
     ready_suggestions = (
-        [*island_suggestion, "Ưu tiên tham quan & cảnh đẹp", "Ưu tiên yên tĩnh, thiên nhiên"]
+        ["Ưu tiên tham quan & cảnh đẹp", "Ưu tiên yên tĩnh, thiên nhiên"]
         if skip_or_veg
-        else [*island_suggestion, "Ưu tiên yên tĩnh, cà phê và cảnh đẹp", "Ưu tiên ẩm thực địa phương"]
+        else ["Ưu tiên yên tĩnh, cà phê và cảnh đẹp", "Ưu tiên ẩm thực địa phương"]
     )
     return {
-        "reply": f"{island_note}Mình đã có đủ điều kiện chuyến đi. Gửi video rồi bấm Tạo lịch ngay bên dưới.",
+        "reply": "Mình đã có đủ điều kiện chuyến đi. Gửi video rồi bấm Tạo lịch ngay bên dưới.",
         "draft": draft.model_dump(),
         "nextField": None,
         "suggestions": ready_suggestions,

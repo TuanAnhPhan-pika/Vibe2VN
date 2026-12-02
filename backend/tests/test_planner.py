@@ -507,7 +507,7 @@ async def test_must_visit_timing_schedules_exact_slot_and_conflicts_when_closed(
     # Chatbot asks timing for unscheduled mustVisit and parses day + exact time
     draft = ChatDraft(
         origin="TP.HCM", region="Vũng Tàu", startAt=start.isoformat(), days=2,
-        travelMode="DRIVE", budgetVnd=3_000_000, travelers=2, mustVisit=["Đồi Con Heo"],
+        travelMode="DRIVE", transport={"method": "self"}, budgetVnd=3_000_000, travelers=2, mustVisit=["Đồi Con Heo"],
     )
     ask = chat(ChatRequest(message="tạo lịch", draft=draft))
     assert ask["nextField"] == "mustVisitTiming:Đồi Con Heo"

@@ -103,6 +103,10 @@ class Settings(BaseSettings):
         return [key.strip() for key in self.goong_api_key.split(",") if key.strip()]
 
     @property
+    def goong_maptiles_keys(self) -> list[str]:
+        return [key.strip() for key in self.goong_maptiles_key.split(",") if key.strip()]
+
+    @property
     def gemini_api_keys(self) -> list[str]:
         return [key.strip() for key in self.gemini_api_key.split(",") if key.strip()]
 

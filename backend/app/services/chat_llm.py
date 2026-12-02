@@ -19,6 +19,7 @@ from app.services.chat import (
     next_field,
     parse_date,
     parse_plan_edit_command,
+    question_for_field,
     split_place_and_timing,
 )
 from app.services.intent_parser import plain
@@ -31,7 +32,9 @@ OUT_OF_SCOPE_REPLY = (
 OUT_OF_SCOPE_SUGGESTIONS = ["Đà Lạt 3 ngày", "Vũng Tàu 2 ngày", "Phú Quốc 3 ngày"]
 
 _FAST_PATH_EXACT = {
-    "o to", "xe may", "di bo", "tu tuc", "dat xe", "thue xe tu lai",
+    "o to", "xe may", "di bo", "tu tuc", "tu tuc (xe rieng)", "dat xe", "dat xe / taxi", "thue xe tu lai",
+    "may bay", "tau hoa", "xe khach", "tau cao toc / pha", "tau cao toc", "pha",
+    "tu lai / di phuot", "thue xe may", "thue o to tu lai", "taxi / dat xe",
     "1 ngay", "2 ngay", "3 ngay", "4 ngay", "5 ngay",
     "1 nguoi", "2 nguoi", "3 nguoi", "4 nguoi", "2 nguoi lon", "4 nguoi lon",
     "ngay mai 07:00", "ngay mai 08:00", "cuoi tuan nay 07:00",
@@ -73,6 +76,7 @@ CHAT_LLM_SCHEMA = {
                 "startAt": {"type": ["string", "null"]},
                 "days": {"type": ["integer", "null"]},
                 "travelMode": {"type": ["string", "null"], "enum": ["DRIVE", "TWO_WHEELER", "WALK", None]},
+                "intercityTransport": {"type": ["string", "null"], "enum": ["flight", "train", "bus", "ferry", "self_drive", "skip", None]},
                 "tripEnd": {"type": ["string", "null"], "enum": ["origin", "destination", None]},
                 "transportMethod": {"type": ["string", "null"], "enum": ["self", "booked", "rental", None]},
                 "maxOneWayKm": {"type": ["number", "null"]},
@@ -563,6 +567,11 @@ def _merge_patch(
     if isinstance(patch.get("avoid"), list):
         merged = list(dict.fromkeys([*(data.get("avoid") or []), *(str(x).strip() for x in patch["avoid"] if str(x).strip())]))
         data["avoid"] = merged[:20]
+    if ic_mode := patch.get("intercityTransport"):
+        if ic_mode in ("flight", "train", "bus", "ferry", "self_drive", "skip"):
+            data["intercityTransport"] = ic_mode
+            if ic_mode == "self_drive" and not data.get("transport"):
+                data["transport"] = Transport(method="self").model_dump()
     tm = patch.get("transportMethod")
     if tm in ("self", "booked", "rental"):
         current_tr = data.get("transport") or {}
@@ -727,29 +736,12 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
                 "replanAction": llm_replan,
             }
 
-    island_note = ""
-    island_suggestion: list[str] = []
-    if (
-        draft.origin
-        and draft.region
-        and plain(draft.origin) != plain(draft.region)
-        and any(k in plain(draft.region) for k in _ISLAND_REGIONS)
-        and draft.travelMode != "WALK"
-    ):
-        island_note = (
-            f"Lưu ý: {draft.region} là tuyến đảo, không có đường bộ trực tiếp từ {draft.origin}. "
-            f"Nếu bạn bay hoặc đi tàu tới nơi rồi mới thuê xe, hãy chọn “Xuất phát tại {draft.region}” nhé.\n\n"
-        )
-        island_suggestion = [f"Xuất phát tại {draft.region}"]
-
-    if draft.travelMode and draft.travelMode != "WALK" and draft.transport is None:
-        draft.transport = Transport(method="self")
     nxt = next_field(draft)
     llm_reply = str(llm_result.get("reply") or "").strip()
     llm_suggestions = [str(s).strip() for s in (llm_result.get("suggestions") or []) if str(s).strip()][:4]
 
     if nxt:
-        question, default_sugg = QUESTIONS[nxt]
+        question, default_sugg = question_for_field(nxt, draft)
         clean_ack = ""
         if llm_reply and not limit_notes:
             safe_sentences = [
@@ -760,8 +752,8 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
                 and not re.search(r"(day du|du thong tin|len lich|tao lich ngay)", plain(s))
             ]
             clean_ack = safe_sentences[0] if safe_sentences else ""
-        reply_text = f"{limit_prefix}{island_note}{clean_ack} {question}".strip() if clean_ack else f"{limit_prefix}{island_note}{question}"
-        merged_sugg = [*island_suggestion, *(default_sugg or llm_suggestions)]
+        reply_text = f"{limit_prefix}{clean_ack} {question}".strip() if clean_ack else f"{limit_prefix}{question}"
+        merged_sugg = default_sugg or llm_suggestions
         return {
             "reply": reply_text,
             "draft": draft.model_dump(),
@@ -774,7 +766,7 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         day_hint = f" và ngày mấy (1–{draft.days})" if (draft.days or 1) > 1 else ""
         return {
             "reply": (
-                f"{limit_prefix}{island_note}Bạn muốn ghé điểm bắt buộc “{pending_place}” vào khung giờ nào{day_hint}? "
+                f"{limit_prefix}Bạn muốn ghé điểm bắt buộc “{pending_place}” vào khung giờ nào{day_hint}? "
                 "Bạn có thể chọn buổi, nhập giờ cụ thể (vd 16:30 hoặc Ngày 2 16:30), hoặc chọn Tự động để mình tự sắp xếp hợp lý."
             ),
             "draft": draft.model_dump(),
@@ -798,9 +790,9 @@ async def chat_with_llm(request: ChatRequest, settings: Settings, *, client_ip: 
         else ["Ưu tiên yên tĩnh, cà phê và cảnh đẹp", "Ưu tiên ẩm thực địa phương"]
     )
     return {
-        "reply": f"{limit_prefix}{island_note}{llm_reply or 'Mình đã có đủ điều kiện chuyến đi. Gửi video hoặc bấm Tạo lịch ngay nhé.'}",
+        "reply": f"{limit_prefix}{llm_reply or 'Mình đã có đủ điều kiện chuyến đi. Gửi video hoặc bấm Tạo lịch ngay nhé.'}",
         "draft": draft.model_dump(),
         "nextField": None,
-        "suggestions": list(dict.fromkeys([*island_suggestion, *(llm_suggestions or default_ready_suggs)]))[:5],
+        "suggestions": list(dict.fromkeys(llm_suggestions or default_ready_suggs))[:5],
         "readyToPlan": True,
     }

@@ -15,12 +15,14 @@ import {
   Navigation,
   Plane,
   Play,
+  Ship,
   SlidersHorizontal,
   Sparkles,
   Star,
   Sun,
   Sunset,
   Ticket,
+  TrainFront,
   Trash2,
   X,
 } from 'lucide-react'
@@ -28,6 +30,7 @@ import { api } from '../api/client'
 import { Modal } from '../components/Modal'
 import { PlaceGallery } from '../components/PlaceGallery'
 import { TripMap } from '../components/TripMap'
+import { resolveFlightAirports } from '../data/airports'
 import { clock, date, km, money, placeAddress, weightKeys, weightLabels } from '../state'
 import type { GroupOffer, Mode, MustVisitTiming, MustVisitTimingMode, Place, Plan, ReplanAction, RouteLeg, Stop, VideoActivity, Weights } from '../types'
 
@@ -198,6 +201,19 @@ function ModeIcon({ mode }: { mode: Mode }) {
   return <Car size={14} aria-hidden="true" />
 }
 
+type LongDistanceMode = 'flight' | 'train' | 'ferry' | 'bus'
+
+function IntercityIcon({ mode, size = 14 }: { mode: LongDistanceMode; size?: number }) {
+  const icon = mode === 'flight'
+    ? <Plane size={size} aria-hidden="true" />
+    : mode === 'train'
+      ? <TrainFront size={size} aria-hidden="true" />
+      : mode === 'ferry'
+        ? <Ship size={size} aria-hidden="true" />
+        : <Bus size={size} aria-hidden="true" />
+  return <span className={`layla-intercity-icon mode-${mode}`}>{icon}</span>
+}
+
 function formatExperienceChip(token: string) {
   if (token.includes(':')) return token.split(':')[1].replace(/_/g, ' ')
   const parts = token.split('.')
@@ -257,9 +273,11 @@ function PeriodIcon({ tone }: { tone: 'morning' | 'noon' | 'afternoon' | 'evenin
   return <Moon size={13} aria-hidden="true" />
 }
 
-function AffiliateCategoryIcon({ category }: { category: 'hotel' | 'bus' | 'car_rental' | 'flight' | 'ticket' }) {
+function AffiliateCategoryIcon({ category }: { category: 'hotel' | 'bus' | 'train' | 'ferry' | 'car_rental' | 'flight' | 'ticket' }) {
   if (category === 'hotel') return <BedDouble size={16} />
   if (category === 'bus') return <Bus size={16} />
+  if (category === 'train') return <TrainFront size={16} />
+  if (category === 'ferry') return <Ship size={16} />
   if (category === 'car_rental') return <Car size={16} />
   if (category === 'flight') return <Plane size={16} />
   return <Ticket size={16} />
@@ -456,6 +474,14 @@ export function Results({
   const originLabel = formatPlaceTitle(plan.preferences.origin)
   const regionLabel = formatPlaceTitle(plan.preferences.region)
   const endLabel = plan.preferences.tripEnd === 'destination' ? regionLabel : originLabel
+  const intercityMode = plan.preferences.intercityTransport
+  const longDistanceMode: LongDistanceMode | null =
+    intercityMode === 'flight' || intercityMode === 'train' || intercityMode === 'ferry' || intercityMode === 'bus'
+      ? intercityMode
+      : null
+  const flightAirports = longDistanceMode === 'flight'
+    ? resolveFlightAirports(plan.originPoint?.location, plan.destinationPoint?.location)
+    : null
   const hasRealVideo =
     plan.videoSource?.kind === 'upload' ||
     plan.videoSource?.kind === 'direct_url' ||
@@ -485,13 +511,22 @@ export function Results({
   return <section className="result layla-result" aria-label={`Lịch trình phiên bản ${plan.itineraryVersion}`}>
     <header className="layla-route-bar">
       <div className="layla-route-stepper">
-        <span className="layla-route-endpoint"><MapPin size={14} />{originLabel}</span>
-        <span className="layla-route-connector"><ModeIcon mode={plan.preferences.travelMode} /></span>
+        <span className="layla-route-endpoint">
+          {longDistanceMode ? <IntercityIcon mode={longDistanceMode} size={14} /> : <MapPin size={14} />}
+          {flightAirports ? `${originLabel} (${flightAirports.dep.code})` : originLabel}
+        </span>
+        <span className="layla-route-connector">
+          {longDistanceMode ? <IntercityIcon mode={longDistanceMode} size={14} /> : <ModeIcon mode={plan.preferences.travelMode} />}
+        </span>
         <div className="layla-route-destination">
-          <strong>{regionLabel}</strong>
+          <strong>{flightAirports ? `${regionLabel} (${flightAirports.arr.code})` : regionLabel}</strong>
           <span>{date(plan.preferences.startAt)} · {plan.preferences.days} ngày · {plan.preferences.travelers} người</span>
         </div>
-        <span className="layla-route-connector"><ModeIcon mode={plan.preferences.travelMode} /></span>
+        <span className="layla-route-connector">
+          {longDistanceMode && plan.preferences.tripEnd === 'origin'
+            ? <IntercityIcon mode={longDistanceMode} size={14} />
+            : <ModeIcon mode={plan.preferences.travelMode} />}
+        </span>
         <span className="layla-route-endpoint"><MapPin size={14} />{endLabel}</span>
       </div>
 
@@ -607,7 +642,9 @@ export function Results({
             const dayEndClock = (day.endLeg ?? day.returnLeg)
               ? clock(new Date(new Date((day.endLeg ?? day.returnLeg)!.departureTime).getTime() + ((day.endLeg ?? day.returnLeg)!.durationSeconds ?? 0) * 1000).toISOString())
               : (day.stops.at(-1) ? clock(day.stops.at(-1)!.departAt) : '')
-            const startPointLoc = dayIndex === 0 ? plan.originPoint?.location : (plan.preferences.tripEnd === 'destination' ? plan.destinationPoint?.location : plan.originPoint?.location)
+            const startPointLoc = dayIndex === 0
+              ? (longDistanceMode ? plan.destinationPoint?.location : plan.originPoint?.location)
+              : (plan.preferences.tripEnd === 'destination' ? plan.destinationPoint?.location : plan.originPoint?.location)
             const endPointLoc = day.endLeg ? plan.destinationPoint?.location : plan.originPoint?.location
             const milestones = dayIndex === 0 && !introActive ? (plan.bookingMilestones ?? []) : []
             const dayStays = (plan.staySuggestions ?? []).filter(s => s.nightDay == null || s.nightDay === day.day)
@@ -617,7 +654,11 @@ export function Results({
             let lastPeriod = ''
             return <section key={day.day} className="layla-day-section" aria-label={`Ngày ${day.day}`}>
               <div className="layla-day-header">
-                <span className="layla-day-pin"><MapPin size={15} /></span>
+                <span className={`layla-day-pin${dayIndex === 0 && longDistanceMode ? ' is-intercity' : ''}`}>
+                  {dayIndex === 0 && longDistanceMode
+                    ? <IntercityIcon mode={longDistanceMode} size={15} />
+                    : <MapPin size={15} />}
+                </span>
                 <div>
                   <h3>Ngày {day.day} <span>{date(day.date + 'T00:00:00+07:00')}</span></h3>
                   {day.stops.length > 0 && <p className="day-summary">
@@ -659,7 +700,9 @@ export function Results({
                 const isNewlyRevealed = introActive && seqIndex === revealedCount - 1
                 const prevLoc = index === 0 ? startPointLoc : day.stops[index - 1].place.location
                 const legLabel = index === 0
-                  ? (dayIndex === 0 ? `Xuất phát từ ${plan.preferences.origin}` : 'Di chuyển tới điểm đầu')
+                  ? (dayIndex === 0
+                    ? (longDistanceMode ? `Xuất phát tại ${plan.preferences.region}` : `Xuất phát từ ${plan.preferences.origin}`)
+                    : 'Di chuyển tới điểm đầu')
                   : `Từ ${day.stops[index - 1].place.name}`
                 const chips = [...new Set((stop.place.experienceFeatures ?? []).map(formatExperienceChip))].slice(0, 2)
                 const period = periodInfo(stop.arriveAt)

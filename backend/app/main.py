@@ -167,7 +167,7 @@ async def trip_distance(request: TripDistanceRequest):
         pipeline = Pipeline(settings)
         try:
             prefs = Preferences(**request.model_dump(), startAt=datetime.now(VN))
-            return (await pipeline.geo.resolve_trip(prefs)).distance
+            return (await pipeline.geo.resolve_trip(prefs, require_road_distance=True)).distance
         finally:
             await pipeline.close()
 
@@ -446,16 +446,18 @@ _GOONG_STYLE_CACHE: dict[str, dict] = {}
 
 @app.get("/api/map/goong-style", tags=["Map"])
 async def get_goong_map_style():
-    key = settings.goong_maptiles_key.strip()
-    if not key:
+    keys = settings.goong_maptiles_keys
+    if not keys:
         raise PlannerError("MAP_STYLE_UNAVAILABLE", "Chưa cấu hình Goong Map Tiles key.", 404)
-    if cached := _GOONG_STYLE_CACHE.get(key):
-        return cached
+    for key in keys:
+        if cached := _GOONG_STYLE_CACHE.get(key):
+            return cached
     import httpx
     async with httpx.AsyncClient(timeout=10.0) as client:
-        res = await client.get("https://tiles.goong.io/assets/goong_map_web.json", params={"api_key": key})
-        if not res.is_success:
-            raise PlannerError("MAP_STYLE_UNAVAILABLE", "Không tải được style bản đồ Goong.", 502)
-        style = res.json()
-        _GOONG_STYLE_CACHE[key] = style
-        return style
+        for key in keys:
+            res = await client.get("https://tiles.goong.io/assets/goong_map_web.json", params={"api_key": key})
+            if res.is_success:
+                style = res.json()
+                _GOONG_STYLE_CACHE[key] = style
+                return style
+    raise PlannerError("MAP_STYLE_UNAVAILABLE", "Không tải được style bản đồ Goong.", 502)

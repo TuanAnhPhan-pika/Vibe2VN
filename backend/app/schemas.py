@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Mode = Literal["DRIVE", "TWO_WHEELER", "WALK"]
+IntercityTransport = Literal["flight", "train", "bus", "ferry", "self_drive", "skip"]
 DataStatus = Literal["live", "partial", "fixture"]
 TripEnd = Literal["origin", "destination"]
 VibeMode = Literal["strict", "balanced", "flexible"]
@@ -86,6 +87,7 @@ class Preferences(Schema):
     dayEndHour: int = Field(default=22, ge=12, le=26)
     vibeMode: VibeMode = "balanced"
     travelMode: Mode = "DRIVE"
+    intercityTransport: IntercityTransport | None = None
     tripEnd: TripEnd = "origin"
     transport: Transport | None = None
     budgetVnd: int = Field(default=1500000, gt=0, le=1000000000)
@@ -369,7 +371,7 @@ class BookingLink(Schema):
 
 class TimelineBookingMilestone(Schema):
     stage: Literal["departure", "arrival_rental"]
-    category: Literal["bus", "flight", "car_rental"]
+    category: Literal["bus", "flight", "train", "ferry", "car_rental"]
     title: str
     subtitle: str
     links: list[BookingLink] = Field(default_factory=list)
@@ -485,6 +487,7 @@ class ChatDraft(Schema):
     startAt: str | None = Field(default=None, max_length=60)
     days: int | None = Field(default=None, ge=1, le=7)
     travelMode: Mode | None = None
+    intercityTransport: IntercityTransport | None = None
     tripEnd: TripEnd | None = None
     transport: Transport | None = None
     maxOneWayKm: float | None = Field(default=None, gt=0, le=MAX_ROAD_KM)
@@ -542,7 +545,7 @@ class ChatRequest(Schema):
     @field_validator("field")
     @classmethod
     def valid_chat_field(cls, value):
-        allowed = {"origin", "region", "startAt", "days", "travelMode", "transport", "maxOneWayKm", "budgetVnd", "travelers", "wishes"}
+        allowed = {"origin", "region", "startAt", "days", "intercityTransport", "travelMode", "transport", "maxOneWayKm", "budgetVnd", "travelers", "wishes"}
         if value is not None and value not in allowed and not value.startswith("mustVisitTiming:"):
             raise ValueError("Trường hội thoại không hợp lệ.")
         return value

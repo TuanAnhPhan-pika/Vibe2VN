@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Draft, Mode, PaceMode, SessionName, Transport, TripEnd, VibeMode } from '../types'
+import type { Draft, IntercityTransport, Mode, PaceMode, SessionName, Transport, TripEnd, VibeMode } from '../types'
 import { formatEndHour, km, maxRoadKm, weightKeys, weightLabels } from '../state'
 import { useTripDistance } from '../useTripDistance'
 
@@ -11,10 +11,17 @@ const DIETARY_OPTIONS = [
 ]
 
 type Props = { value: Draft; onSave: (value: Draft) => void; disabled: boolean }
+function normalizePlace(value: string | null | undefined): string {
+  return (value ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd')
+}
+
 export function Preferences({ value, onSave, disabled }: Props) {
   const [draft, setDraft] = useState(value)
   const [error, setError] = useState('')
   const range = useTripDistance(draft)
+  const normOrigin = normalizePlace(draft.origin)
+  const normRegion = normalizePlace(draft.region)
+  const isIntercity = Boolean(normOrigin && normRegion && normOrigin !== normRegion)
   const pricedTransport = draft.travelMode !== 'WALK' && draft.transport && draft.transport.method !== 'self' ? draft.transport : null
   const set = <K extends keyof Draft>(key: K, val: Draft[K]) => setDraft(prev => ({ ...prev, [key]: val }))
   const routeText = (key: 'origin' | 'region', text: string) =>
@@ -50,7 +57,19 @@ export function Preferences({ value, onSave, disabled }: Props) {
       <label>Kết thúc chuyến đi<select value={draft.tripEnd} onChange={e => set('tripEnd', e.target.value as TripEnd)}>
         <option value="destination">Ở lại điểm đến</option><option value="origin">Quay về điểm xuất phát mỗi ngày</option>
       </select></label>
-      <label>Phương tiện<select value={draft.travelMode ?? ''} onChange={e => {
+      {isIntercity && <label>Phương tiện đường dài<select value={draft.intercityTransport ?? ''} onChange={e => {
+        const val = (e.target.value || null) as IntercityTransport | null
+        set('intercityTransport', val)
+      }}>
+        <option value="">Tự động / mặc định</option>
+        <option value="flight">Máy bay</option>
+        <option value="train">Tàu hỏa</option>
+        <option value="bus">Xe khách</option>
+        <option value="ferry">Tàu cao tốc / phà</option>
+        <option value="self_drive">Tự lái / đi phượt</option>
+        <option value="skip">Bỏ qua</option>
+      </select></label>}
+      <label>{isIntercity ? 'Phương tiện tại nơi' : 'Phương tiện'}<select value={draft.travelMode ?? ''} onChange={e => {
         const mode = (e.target.value || null) as Mode | null
         setDraft(prev => ({ ...prev, travelMode: mode, maxOneWayKm: null, transport: null }))
       }}><option value="">Chưa chọn</option><option value="DRIVE">Ô tô</option><option value="TWO_WHEELER">Xe máy</option><option value="WALK">Đi bộ</option></select></label>

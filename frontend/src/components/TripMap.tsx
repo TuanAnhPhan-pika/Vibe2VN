@@ -10,8 +10,17 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 
 maplibregl.setWorkerUrl(maplibreglWorkerUrl)
 import { API_BASE } from '../api/client'
+import { resolveFlightAirports } from '../data/airports'
 import { clock, km, placeAddress } from '../state'
 import type { Location, Plan, RouteLeg, Stop } from '../types'
+
+type IntercityIntro = {
+  mode: 'flight' | 'train' | 'ferry' | 'bus'
+  from: [number, number]
+  to: [number, number]
+  fromBadge: string
+  toBadge: string
+}
 
 type Day = Plan['days'][number]
 type Pin = { label: string; title: string; location: Location; time: string; activities: string[]; address?: string }
@@ -157,7 +166,33 @@ function popup(pin: Pin) {
 
 const leafletPoint = ({ lat, lng }: Location): L.LatLngTuple => [lat, lng]
 
-function renderOpenMap(container: HTMLElement, model: MapDay): MapControls {
+type OpenMapOptions = {
+  animate?: boolean
+  onStopReached?: (stopNumber: number) => Promise<void> | void
+  onAnimationComplete?: () => void
+}
+
+function legLatLngs(leg: RouteLeg, fromPin?: Pin, toPin?: Pin): L.LatLngTuple[] {
+  const pts: L.LatLngTuple[] = []
+  if (leg.geometry?.length) {
+    for (const line of leg.geometry) {
+      for (const p of line) pts.push(leafletPoint(p))
+    }
+  }
+  if (pts.length < 2 && fromPin && toPin) {
+    return [leafletPoint(fromPin.location), leafletPoint(toPin.location)]
+  }
+  return pts
+}
+
+function interpolatePath(pts: L.LatLngTuple[], t: number): L.LatLngTuple[] {
+  if (pts.length <= 1 || t <= 0) return pts.slice(0, 1)
+  if (t >= 1) return pts
+  const coords = pts.map(([lat, lng]) => [lng, lat] as [number, number])
+  return slicePolyline(coords, t).map(([lng, lat]) => [lat, lng] as L.LatLngTuple)
+}
+
+function renderOpenMap(container: HTMLElement, model: MapDay, options?: OpenMapOptions): MapControls {
   const map = L.map(container)
   const requireModifier = (event: WheelEvent) => {
     // Leave the browser's normal scroll action enabled while blocking Leaflet's wheel handler.
@@ -167,39 +202,234 @@ function renderOpenMap(container: HTMLElement, model: MapDay): MapControls {
   const attribution = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
   L.tileLayer(tileUrl, { attribution, maxZoom: 19 }).addTo(map)
   const bounds = L.latLngBounds(model.pins.map(pin => leafletPoint(pin.location)))
-  for (const leg of model.legs) {
-    if (!leg.geometry?.length) continue
-    const path = L.polyline(leg.geometry.map(line => line.map(leafletPoint)), {
-      color: routeColor, weight: 5, opacity: 0.87,
-    }).addTo(map)
-    bounds.extend(path.getBounds())
+  const staticPolylines: L.Polyline[] = []
+  const shouldAnimate = Boolean(options?.animate && model.legs.length > 0)
+
+  if (!shouldAnimate) {
+    for (const leg of model.legs) {
+      if (!leg.geometry?.length) continue
+      const path = L.polyline(leg.geometry.map(line => line.map(leafletPoint)), {
+        color: routeColor, weight: 5, opacity: 0.87,
+      }).addTo(map)
+      staticPolylines.push(path)
+      bounds.extend(path.getBounds())
+    }
+    if (model.mock && model.pins.length > 1) {
+      const positions = model.pins.map(pin => leafletPoint(pin.location))
+      if (model.legs.at(-1)?.toPlaceId === model.legs[0]?.fromPlaceId) positions.push(positions[0])
+      L.polyline(positions, { color: routeColor, weight: 4, dashArray: '7 7' }).addTo(map)
+    }
+  } else {
+    for (const leg of model.legs) {
+      if (!leg.geometry?.length) continue
+      for (const line of leg.geometry) {
+        for (const pt of line) bounds.extend(leafletPoint(pt))
+      }
+    }
   }
-  if (model.mock && model.pins.length > 1) {
-    const positions = model.pins.map(pin => leafletPoint(pin.location))
-    if (model.legs.at(-1)?.toPlaceId === model.legs[0]?.fromPlaceId) positions.push(positions[0])
-    L.polyline(positions, { color: routeColor, weight: 4, dashArray: '7 7' }).addTo(map)
-  }
+
   const markers = new Map<string, L.Marker>()
+  const pinMap = new Map<string, Pin>()
   for (const pin of model.pins) {
+    pinMap.set(pin.label, pin)
     const marker = L.marker(leafletPoint(pin.location), {
       title: pin.title, alt: pin.title,
       icon: L.divIcon({ className: 'route-map-pin', html: pin.label, iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -16] }),
     }).addTo(map).bindPopup(popup(pin))
-    marker.getElement()?.setAttribute('aria-label', 'Mốc ' + pin.label + ' · ' + pin.title)
+    const el = marker.getElement()
+    el?.setAttribute('aria-label', 'Mốc ' + pin.label + ' · ' + pin.title)
+    if (shouldAnimate && pin.label !== 'Đ' && el) {
+      el.style.opacity = '0'
+      el.style.transition = 'opacity 220ms ease'
+    }
     markers.set(pin.label, marker)
   }
+
   const fit = () => map.fitBounds(bounds, { padding: [28, 28], maxZoom: 15, animate: false })
-  fit()
+  const firstPin = pinMap.get('Đ') ?? model.pins[0]
+  if (shouldAnimate && firstPin) {
+    const firstLeg = model.legs[0]
+    const firstEndPin = pinMap.get(model.legTargets[0] ?? '') ?? model.pins[1]
+    const roughFirst = firstEndPin
+      ? Math.hypot(firstEndPin.location.lng - firstPin.location.lng, firstEndPin.location.lat - firstPin.location.lat)
+      : 0
+    const initialZoom = (firstLeg?.distanceMeters != null ? firstLeg.distanceMeters > 30_000 : roughFirst > 0.27) ? 11 : 14.2
+    map.setView(leafletPoint(firstPin.location), initialZoom, { animate: false })
+    window.requestAnimationFrame(() => {
+      map.invalidateSize({ pan: false })
+    })
+  } else {
+    fit()
+    window.requestAnimationFrame(() => {
+      map.invalidateSize({ pan: false })
+      fit()
+    })
+  }
   const size = new ResizeObserver(() => map.invalidateSize({ pan: false }))
   size.observe(container)
+
+  let cancelled = false
+  let rafId = 0
+  let timerId = 0
+  let movingDot: L.CircleMarker | null = null
+  const animPolylines: L.Polyline[] = []
+
+  const revealAll = () => {
+    for (const marker of markers.values()) {
+      const el = marker.getElement()
+      if (el) {
+        el.style.opacity = '1'
+        el.classList.remove('is-active')
+      }
+    }
+  }
+
+  const cancelAnimation = (skipDrawRemaining = false) => {
+    cancelled = true
+    if (rafId) {
+      window.cancelAnimationFrame(rafId)
+      rafId = 0
+    }
+    if (timerId) {
+      window.clearTimeout(timerId)
+      timerId = 0
+    }
+    movingDot?.remove()
+    movingDot = null
+    revealAll()
+    if (!skipDrawRemaining && shouldAnimate && staticPolylines.length === 0) {
+      for (const p of animPolylines) p.remove()
+      for (const leg of model.legs) {
+        if (!leg.geometry?.length) continue
+        staticPolylines.push(
+          L.polyline(leg.geometry.map(line => line.map(leafletPoint)), {
+            color: routeColor, weight: 5, opacity: 0.87,
+          }).addTo(map),
+        )
+      }
+    }
+  }
+
+  const waitMs = (ms: number) => new Promise<boolean>(resolve => {
+    if (cancelled) { resolve(false); return }
+    timerId = window.setTimeout(() => {
+      timerId = 0
+      resolve(!cancelled)
+    }, ms)
+  })
+
+  if (shouldAnimate) {
+    map.on('dragstart', () => cancelAnimation(false))
+    void (async () => {
+      await waitMs(220)
+      if (cancelled) return
+      const startPin = pinMap.get('Đ') ?? model.pins[0]
+      if (startPin) {
+        movingDot = L.circleMarker(leafletPoint(startPin.location), {
+          radius: 7,
+          color: '#ffffff',
+          weight: 2.5,
+          fillColor: routeColor,
+          fillOpacity: 1,
+        }).addTo(map)
+      }
+
+      const visibleIndices = options?.onStopReached
+        ? model.legs.map((_, idx) => idx).filter(idx => /^\d+$/.test(model.legTargets[idx] ?? '') || idx === 0)
+        : model.legs.map((_, idx) => idx)
+
+      for (const i of visibleIndices) {
+        if (cancelled) return
+        const leg = model.legs[i]
+        const targetLabel = model.legTargets[i]
+        const prevLabel = i === 0 ? 'Đ' : model.legTargets[i - 1]
+        const pts = legLatLngs(leg, pinMap.get(prevLabel), pinMap.get(targetLabel))
+        if (pts.length >= 2) {
+          const startPt = pts[0]
+          const endPt = pts[pts.length - 1]
+          const roughDeg = Math.hypot(endPt[1] - startPt[1], endPt[0] - startPt[0])
+          const isLongLeg = leg.distanceMeters != null ? leg.distanceMeters > 30_000 : roughDeg > 0.27
+          if (isLongLeg) {
+            const legBounds = L.latLngBounds(pts)
+            map.fitBounds(legBounds, { padding: [56, 56], maxZoom: 11, animate: false })
+          }
+          const startZoom = isLongLeg ? 11 : Math.max(13.8, Math.min(14.8, map.getZoom() || 14.2))
+          const line = L.polyline([pts[0]], {
+            color: routeColor,
+            weight: 5,
+            opacity: 0.92,
+            dashArray: model.mock ? '7 7' : undefined,
+          }).addTo(map)
+          animPolylines.push(line)
+
+          const duration = 1800
+          await new Promise<void>(resolve => {
+            const started = performance.now()
+            const tick = (now: number) => {
+              if (cancelled) { resolve(); return }
+              const raw = Math.min(1, (now - started) / duration)
+              const eased = raw < 0.5 ? 2 * raw * raw : 1 - Math.pow(-2 * raw + 2, 2) / 2
+              const sub = interpolatePath(pts, eased)
+              line.setLatLngs(sub)
+              const tip = sub[sub.length - 1]
+              movingDot?.setLatLng(tip)
+              if (!isLongLeg) {
+                const targetZoom = startZoom + (14.8 - startZoom) * eased
+                map.setView(tip, targetZoom, { animate: false })
+              }
+              if (raw < 1) {
+                rafId = window.requestAnimationFrame(tick)
+              } else {
+                rafId = 0
+                resolve()
+              }
+            }
+            rafId = window.requestAnimationFrame(tick)
+          })
+        }
+
+        if (cancelled) return
+        const targetMarker = markers.get(targetLabel)
+        if (targetMarker) {
+          const el = targetMarker.getElement()
+          if (el) {
+            el.style.opacity = '1'
+            el.classList.add('is-active')
+          }
+          targetMarker.openPopup()
+          if (/^\d+$/.test(targetLabel) && options?.onStopReached) {
+            await options.onStopReached(Number(targetLabel))
+          } else {
+            await waitMs(450)
+          }
+          if (cancelled) return
+          el?.classList.remove('is-active')
+          targetMarker.closePopup()
+        }
+      }
+
+      if (cancelled) return
+      revealAll()
+      movingDot?.remove()
+      movingDot = null
+      if (!options?.onStopReached) {
+        fit()
+        await waitMs(450)
+      }
+      if (!cancelled) options?.onAnimationComplete?.()
+    })()
+  }
+
   return {
     focus: label => {
+      cancelAnimation()
       const marker = markers.get(label)
       if (!marker) { map.closePopup(); fit(); return }
       map.setView(marker.getLatLng(), 16, { animate: false })
       marker.openPopup()
     },
     dispose: () => {
+      cancelAnimation(true)
       container.removeEventListener('wheel', requireModifier, true)
       size.disconnect()
       map.remove()
@@ -304,12 +534,59 @@ function slicePolyline(coords: [number, number][], progress: number): [number, n
   return out
 }
 
+function buildCurvedArc(
+  from: [number, number],
+  to: [number, number],
+  steps = 48,
+  curvature = 0.18,
+): [number, number][] {
+  const dx = to[0] - from[0]
+  const dy = to[1] - from[1]
+  const midX = (from[0] + to[0]) / 2
+  const midY = (from[1] + to[1]) / 2
+  const ctrl: [number, number] = [midX - dy * curvature, midY + dx * curvature]
+  const pts: [number, number][] = []
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps
+    const u = 1 - t
+    pts.push([
+      u * u * from[0] + 2 * u * t * ctrl[0] + t * t * to[0],
+      u * u * from[1] + 2 * u * t * ctrl[1] + t * t * to[1],
+    ])
+  }
+  return pts
+}
+
+function segmentBearingDeg(a: [number, number], b: [number, number]): number {
+  const dx = b[0] - a[0]
+  const dy = b[1] - a[1]
+  if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) return 0
+  return (Math.atan2(dx, dy) * 180) / Math.PI
+}
+
+function createVehicleMarkerEl(mode: IntercityIntro['mode']): HTMLElement {
+  const wrap = document.createElement('div')
+  wrap.className = `route-vehicle-marker mode-${mode}`
+  if (mode === 'flight') {
+    // Upward-pointing plane SVG so rotation = bearingDeg aligns nose with flight direction
+    wrap.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/></svg>`
+  } else if (mode === 'ferry') {
+    wrap.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 21c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1 .6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M19.38 20A11.6 11.6 0 0 0 21 14l-9-4-9 4c0 2.9.94 5.34 2.81 7.76"/><path d="M19 13V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6"/><path d="M12 10v4"/><path d="M12 2v3"/></svg>`
+  } else if (mode === 'train') {
+    wrap.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="16" height="16" x="4" y="3" rx="2"/><path d="M4 11h16"/><path d="M12 3v8"/><path d="m8 19-2 3"/><path d="m18 22-2-3"/><path d="M8 15h.01"/><path d="M16 15h.01"/></svg>`
+  } else {
+    wrap.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6v6"/><path d="M15 6v6"/><path d="M2 12h19.6"/><path d="M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3"/><circle cx="7" cy="18" r="2"/><path d="M9 18h5"/><circle cx="16" cy="18" r="2"/></svg>`
+  }
+  return wrap
+}
+
 function renderGoongVectorMap(
   container: HTMLElement,
   model: MapDay,
   style: maplibregl.StyleSpecification,
   options?: {
     animate?: boolean
+    intercityIntro?: IntercityIntro | null
     onStopReached?: (stopNumber: number) => Promise<void> | void
     onAnimationComplete?: () => void
   },
@@ -407,6 +684,20 @@ function renderGoongVectorMap(
   let rafId = 0
   let timeoutId = 0
   let movingDot: maplibregl.Marker | null = null
+  let vehicleMarker: maplibregl.Marker | null = null
+  const hubMarkers: maplibregl.Marker[] = []
+
+  const clearIntercityOverlays = () => {
+    vehicleMarker?.remove()
+    vehicleMarker = null
+    while (hubMarkers.length) hubMarkers.pop()?.remove()
+    try {
+      if (map.getLayer('vibe-intercity-arc-line')) map.removeLayer('vibe-intercity-arc-line')
+      if (map.getSource('vibe-intercity-arc')) map.removeSource('vibe-intercity-arc')
+    } catch {
+      // Map may already be tearing down
+    }
+  }
 
   const clearPinHighlights = () => {
     for (const entry of markers.values()) {
@@ -423,6 +714,7 @@ function renderGoongVectorMap(
     clearPinHighlights()
     movingDot?.remove()
     movingDot = null
+    clearIntercityOverlays()
     if (skipSourceUpdate) return
     revealAllPins()
     try {
@@ -548,7 +840,101 @@ function renderGoongVectorMap(
       const firstEnd = legPaths[0].coords[legPaths[0].coords.length - 1]
       const roughFirst = Math.hypot(firstEnd[0] - firstCoord[0], firstEnd[1] - firstCoord[1])
       let currentZoom = (legPaths[0].distanceMeters != null ? legPaths[0].distanceMeters > 30_000 : roughFirst > 0.27) ? 10.5 : 14.2
-      map.jumpTo({ center: firstCoord, zoom: currentZoom })
+
+      const intro = options?.intercityIntro
+      if (intro) {
+        const arcColor = intro.mode === 'flight'
+          ? '#5B21B6'
+          : intro.mode === 'ferry'
+            ? '#0369A1'
+            : intro.mode === 'train'
+              ? '#B45309'
+              : '#166534'
+        const curvature = intro.mode === 'flight' ? 0.18 : intro.mode === 'ferry' ? 0.10 : 0.06
+        const arcCoords = buildCurvedArc(intro.from, intro.to, 56, curvature)
+        const arcBounds = new maplibregl.LngLatBounds()
+        for (const c of arcCoords) arcBounds.extend(c)
+
+        map.addSource('vibe-intercity-arc', {
+          type: 'geojson',
+          data: {
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'LineString', coordinates: [arcCoords[0]] },
+          },
+        })
+        map.addLayer({
+          id: 'vibe-intercity-arc-line',
+          type: 'line',
+          source: 'vibe-intercity-arc',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': arcColor,
+            'line-width': 3.5,
+            'line-opacity': 0.9,
+            'line-dasharray': [2.2, 2.2],
+          },
+        })
+
+        for (const [coord, label] of [[intro.from, intro.fromBadge], [intro.to, intro.toBadge]] as const) {
+          const badgeEl = document.createElement('div')
+          badgeEl.className = `route-hub-badge mode-${intro.mode}`
+          badgeEl.textContent = intro.mode === 'flight' ? `✈ ${label}` : label
+          hubMarkers.push(new maplibregl.Marker({ element: badgeEl, anchor: 'bottom' }).setLngLat(coord).addTo(map))
+        }
+
+        const vehicleEl = createVehicleMarkerEl(intro.mode)
+        const initBearing = intro.mode === 'flight' ? segmentBearingDeg(arcCoords[0], arcCoords[1]) : 0
+        vehicleEl.style.transform = `rotate(${initBearing}deg)`
+        vehicleMarker = new maplibregl.Marker({ element: vehicleEl }).setLngLat(arcCoords[0]).addTo(map)
+
+        if (!arcBounds.isEmpty()) {
+          map.fitBounds(arcBounds, { padding: 72, maxZoom: 9.5, duration: 500 })
+        }
+        await waitMs(450)
+        if (cancelled) return
+
+        const introDuration = intro.mode === 'flight' ? 2000 : 1600
+        await new Promise<void>(resolve => {
+          const started = performance.now()
+          const stepIntro = (now: number) => {
+            if (cancelled) { resolve(); return }
+            const raw = Math.min(1, (now - started) / introDuration)
+            const eased = raw < 0.5 ? 2 * raw * raw : 1 - Math.pow(-2 * raw + 2, 2) / 2
+            const idx = Math.min(arcCoords.length - 1, Math.max(1, Math.round(eased * (arcCoords.length - 1))))
+            const sub = arcCoords.slice(0, idx + 1)
+            const src = map.getSource('vibe-intercity-arc') as maplibregl.GeoJSONSource | undefined
+            if (src) {
+              src.setData({
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: sub },
+              })
+            }
+            const head = sub[sub.length - 1]
+            vehicleMarker?.setLngLat(head)
+            if (intro.mode === 'flight' && sub.length >= 2) {
+              const deg = segmentBearingDeg(sub[sub.length - 2], head)
+              vehicleEl.style.transform = `rotate(${deg}deg)`
+            }
+            if (raw < 1) {
+              rafId = requestAnimationFrame(stepIntro)
+            } else {
+              resolve()
+            }
+          }
+          rafId = requestAnimationFrame(stepIntro)
+        })
+        if (cancelled) return
+        await waitMs(380)
+        if (cancelled) return
+        clearIntercityOverlays()
+        map.easeTo({ center: firstCoord, zoom: currentZoom, duration: 750 })
+        await waitMs(750)
+        if (cancelled) return
+      } else {
+        map.jumpTo({ center: firstCoord, zoom: currentZoom })
+      }
 
       const completed: [number, number][][] = []
       const visibleLegs = options?.onStopReached
@@ -665,6 +1051,34 @@ export function TripMap({
   const googleData = plan.sources.some(source => source.provider === 'google_routes' || source.provider === 'google_places')
   const canRender = !!model?.pins.length && (useGoogle || !googleData)
 
+  const intercityIntro = useMemo<IntercityIntro | null>(() => {
+    const ic = plan.preferences.intercityTransport
+    if (ic !== 'flight' && ic !== 'train' && ic !== 'ferry' && ic !== 'bus') return null
+    if (effectiveDay != null && effectiveDay !== plan.days[0]?.day) return null
+    const origLoc = plan.originPoint?.location
+    const destLoc = plan.destinationPoint?.location
+    if (!origLoc || !destLoc) return null
+    if (ic === 'flight') {
+      const pair = resolveFlightAirports(origLoc, destLoc)
+      if (!pair) return null
+      return {
+        mode: 'flight',
+        from: [pair.dep.lng, pair.dep.lat],
+        to: [pair.arr.lng, pair.arr.lat],
+        fromBadge: pair.dep.code,
+        toBadge: pair.arr.code,
+      }
+    }
+    if (plan.originPoint?.id === plan.destinationPoint?.id) return null
+    return {
+      mode: ic,
+      from: [origLoc.lng, origLoc.lat],
+      to: [destLoc.lng, destLoc.lat],
+      fromBadge: plan.preferences.origin,
+      toBadge: plan.preferences.region,
+    }
+  }, [plan, effectiveDay])
+
   useEffect(() => {
     const container = mapContainer.current
     if (!container || !model || !canRender) return
@@ -676,13 +1090,17 @@ export function TripMap({
           setMapEngine('goong')
           controls.current = renderGoongVectorMap(container, model, style, {
             animate,
+            intercityIntro,
             onStopReached: onStopReached ? stopNumber => stopReachedRef.current?.(stopNumber) : undefined,
             onAnimationComplete: () => completeRef.current?.(),
           })
         } else {
           setMapEngine('osm')
-          controls.current = renderOpenMap(container, model)
-          if (animate) completeRef.current?.()
+          controls.current = renderOpenMap(container, model, {
+            animate,
+            onStopReached: onStopReached ? stopNumber => stopReachedRef.current?.(stopNumber) : undefined,
+            onAnimationComplete: () => completeRef.current?.(),
+          })
         }
       })
       return () => { disposed = true; controls.current?.dispose(); controls.current = null }
@@ -700,7 +1118,7 @@ export function TripMap({
       controls.current = null
       window.removeEventListener(authError, unavailable)
     }
-  }, [model, useGoogle, canRender, animate])
+  }, [model, useGoogle, canRender, animate, intercityIntro])
 
   useEffect(() => {
     if (focusedLabel) controls.current?.focus(focusedLabel)

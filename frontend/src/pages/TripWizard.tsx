@@ -190,11 +190,11 @@ export default function TripWizard() {
   const canReplan = lastPlan && video === plannedVideo && sourceLink === plannedLink &&
     draft.useDemoVideo === lastPlan.preferences.useDemoVideo
   const completeDraft = ready(draft) ? draft : null
-  const waitingMustVisitTiming = Boolean(field?.startsWith('mustVisitTiming:'))
-  const canSubmit = !busy && completeDraft !== null && !waitingMustVisitTiming
+  const waitingChatAnswer = field !== null
+  const canSubmit = !busy && completeDraft !== null && !waitingChatAnswer
   const highlightPlan = canSubmit && (!canReplan || JSON.stringify(draft) !== JSON.stringify(lastPlan?.preferences))
   const [slipOpened, setSlipOpened] = useState(false)
-  const showSlip = !waitingMustVisitTiming && (highlightPlan || (slipOpened && !lastPlan))
+  const showSlip = !waitingChatAnswer && (highlightPlan || (slipOpened && !lastPlan))
   const videoLabel = video ? video.name : sourceLink ? (sourcePlatform?.platform || sourceLink) : draft.useDemoVideo ? 'Video minh họa (MOCK)' : null
   const sourceLabel = statusError ? 'Chưa kết nối backend' : !status ? 'Đang kiểm tra kết nối' : status.demo ? 'Chế độ mẫu · MOCK' : 'Nguồn API · xem trạng thái'
   const conflicts = placeConflicts(error)
@@ -206,7 +206,7 @@ export default function TripWizard() {
   }
   async function loadStatus() { try { setStatus(await api.status()); setStatusError(false) } catch { setStatusError(true) } }
   useEffect(() => { return () => active.current?.abort() }, [])
-  useEffect(() => { if (highlightPlan && !waitingMustVisitTiming) setSlipOpened(true) }, [highlightPlan, waitingMustVisitTiming])
+  useEffect(() => { if (highlightPlan && !waitingChatAnswer) setSlipOpened(true) }, [highlightPlan, waitingChatAnswer])
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'instant' }) }, [messages, busy, error, showSlip])
 
   async function run(task: (signal: AbortSignal) => Promise<void>, text: string, retry: () => void, mode: 'chat' | 'generate' | 'replan' = 'chat') {

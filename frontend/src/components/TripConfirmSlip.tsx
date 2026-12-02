@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Compass, FileVideo, X } from 'lucide-react'
-import type { Draft, Mode, MustVisitTiming, PaceMode, TripEnd } from '../types'
+import type { Draft, IntercityTransport, Mode, MustVisitTiming, PaceMode, Transport, TripEnd } from '../types'
 import { formatEndHour } from '../state'
 
 const DIETARY_LABELS: Record<string, string> = {
@@ -42,9 +42,16 @@ type Props = {
   onSubmit: () => void
 }
 
+function normalizePlace(value: string | null | undefined): string {
+  return (value ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd')
+}
+
 export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, videoLabel, onSubmit }: Props) {
   const [avoidInput, setAvoidInput] = useState('')
   const [mustInput, setMustInput] = useState('')
+  const normOrigin = normalizePlace(draft.origin)
+  const normRegion = normalizePlace(draft.region)
+  const isIntercity = Boolean(normOrigin && normRegion && normOrigin !== normRegion)
 
   function commitTags(
     raw: string,
@@ -161,8 +168,28 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
           />
         </label>
 
+        {isIntercity && <label className="trip-slip-field">
+          <span>Phương tiện đường dài</span>
+          <select
+            disabled={busy}
+            value={draft.intercityTransport ?? ''}
+            onChange={e => onChange(prev => ({
+              ...prev,
+              intercityTransport: (e.target.value || null) as IntercityTransport | null,
+            }))}
+          >
+            <option value="">Tự động / bỏ qua</option>
+            <option value="flight">Máy bay</option>
+            <option value="train">Tàu hỏa</option>
+            <option value="bus">Xe khách</option>
+            <option value="ferry">Tàu cao tốc / phà</option>
+            <option value="self_drive">Tự lái / đi phượt</option>
+            <option value="skip">Bỏ qua</option>
+          </select>
+        </label>}
+
         <label className="trip-slip-field">
-          <span>Phương tiện</span>
+          <span>{isIntercity ? 'Phương tiện tại nơi' : 'Phương tiện'}</span>
           <select
             disabled={busy}
             value={draft.travelMode ?? 'DRIVE'}
@@ -181,6 +208,22 @@ export function TripConfirmSlip({ draft, onChange, canSubmit, busy, isReplan, vi
             <option value="WALK">Đi bộ</option>
           </select>
         </label>
+
+        {draft.travelMode !== 'WALK' && <label className="trip-slip-field">
+          <span>Hình thức đi xe</span>
+          <select
+            disabled={busy}
+            value={draft.transport?.method ?? 'self'}
+            onChange={e => onChange(prev => ({
+              ...prev,
+              transport: { ...(prev.transport ?? {}), method: e.target.value as Transport['method'] },
+            }))}
+          >
+            <option value="self">Tự túc (xe riêng)</option>
+            <option value="rental">Thuê xe tự lái</option>
+            <option value="booked">Đặt xe / taxi</option>
+          </select>
+        </label>}
 
         <label className="trip-slip-field">
           <span>Nhịp độ</span>

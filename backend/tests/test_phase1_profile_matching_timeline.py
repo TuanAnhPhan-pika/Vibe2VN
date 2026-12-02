@@ -1298,6 +1298,7 @@ async def test_chat_llm_retries_once_when_regex_detects_missing_fields(monkeypat
                 "startAt": "2026-12-03T23:00:00+07:00",
                 "dayEndHour": 22,
                 "travelMode": "DRIVE",
+                "transportMethod": "self",
                 "budgetVnd": 5_000_000,
                 "travelers": 2,
                 "wishes": "săn mây, cà phê view đẹp và chợ đêm",

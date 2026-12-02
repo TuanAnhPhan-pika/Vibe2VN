@@ -2236,6 +2236,44 @@ h1, h2, h3, h4, .brand {
   pointer-events: none;
 }
 
+.route-hub-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  border: 1.5px solid #D1D5DB;
+  color: #111827;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.16);
+  white-space: nowrap;
+  pointer-events: none;
+  margin-bottom: 6px;
+}
+
+.route-hub-badge.mode-flight { border-color: #C4B5FD; color: #5B21B6; background: #FAF5FF; }
+.route-hub-badge.mode-ferry { border-color: #BAE6FD; color: #0369A1; background: #F0F9FF; }
+.route-hub-badge.mode-train { border-color: #FDE68A; color: #92400E; background: #FFFBEB; }
+.route-hub-badge.mode-bus { border-color: #BBF7D0; color: #166534; background: #F0FDF4; }
+
+.route-vehicle-marker {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #FFFFFF;
+  border: 2px solid currentColor;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.24);
+  pointer-events: none;
+}
+
+.route-vehicle-marker.mode-flight { color: #5B21B6; }
+.route-vehicle-marker.mode-ferry { color: #0369A1; }
+.route-vehicle-marker.mode-train { color: #B45309; }
+.route-vehicle-marker.mode-bus { color: #166534; }
+
 .route-map-pin.is-active {
   transform: scale(1.22);
   box-shadow: 0 0 0 8px rgba(15, 118, 110, 0.28);
@@ -2891,9 +2929,57 @@ h1, h2, h3, h4, .brand {
 
 .layla-booking-icon.tone-hotel { background: #EEF2FA; color: #1E40AF; }
 .layla-booking-icon.tone-bus { background: #ECF5EE; color: #166534; }
+.layla-booking-icon.tone-train { background: #FEF3C7; color: #92400E; }
+.layla-booking-icon.tone-ferry { background: #E0F2FE; color: #0369A1; }
 .layla-booking-icon.tone-car_rental { background: #FBF4E4; color: #854D0E; }
 .layla-booking-icon.tone-flight { background: #F3EFFA; color: #5B21B6; }
 .layla-booking-icon.tone-ticket { background: #EEF4F2; color: #0F766E; }
+
+@keyframes vibe-fly {
+  0%, 100% { transform: translate(0, 0) rotate(-6deg); }
+  50% { transform: translate(2px, -2px) rotate(2deg); }
+}
+
+@keyframes vibe-sail {
+  0%, 100% { transform: translateY(0) rotate(-3deg); }
+  50% { transform: translateY(-2px) rotate(3deg); }
+}
+
+@keyframes vibe-glide {
+  0%, 100% { transform: translateX(-1px); }
+  50% { transform: translateX(2px); }
+}
+
+.layla-intercity-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.layla-intercity-icon.mode-flight svg {
+  animation: vibe-fly 2.6s ease-in-out infinite;
+}
+
+.layla-intercity-icon.mode-ferry svg {
+  animation: vibe-sail 2.4s ease-in-out infinite;
+}
+
+.layla-intercity-icon.mode-train svg,
+.layla-intercity-icon.mode-bus svg {
+  animation: vibe-glide 2.4s ease-in-out infinite;
+}
+
+.layla-day-pin.is-intercity {
+  background: #E0F2FE;
+  color: #0369A1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layla-intercity-icon svg {
+    animation: none !important;
+  }
+}
 
 .layla-booking-copy {
   min-width: 0;
@@ -2948,10 +3034,10 @@ h1, h2, h3, h4, .brand {
 /* ================= INLINE BOOKING MILESTONES & STAYS ================= */
 .layla-milestone-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 13px 16px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 14px 16px;
   margin-bottom: 12px;
   border-radius: 16px;
   background: #FFFFFF;
@@ -2961,30 +3047,40 @@ h1, h2, h3, h4, .brand {
 
 .layla-milestone-main {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   min-width: 0;
 }
 
 .layla-milestone-copy {
   min-width: 0;
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .layla-milestone-copy strong {
   font-size: 14px;
   font-weight: 600;
   color: #141413;
+  line-height: 1.35;
 }
 
 .layla-milestone-copy span {
   font-size: 12.5px;
   color: #5C5B57;
+  line-height: 1.4;
 }
 
-.layla-milestone-actions,
+.layla-milestone-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-left: 48px;
+}
+
 .layla-stay-actions {
   display: flex;
   align-items: center;
@@ -3181,9 +3277,8 @@ h1, h2, h3, h4, .brand {
 }
 
 @media (max-width: 900px) {
-  .layla-milestone-card {
-    flex-direction: column;
-    align-items: stretch;
+  .layla-milestone-actions {
+    padding-left: 0;
   }
 
   .layla-stay-card {

@@ -5,6 +5,52 @@ from app.domain.route_opening_check import usable_leg
 from app.config import Settings
 from app.errors import PlannerError
 from app.schemas import Location, Place, Preferences, RouteMatrix, TripDistance, TripPoint
+from app.services.intent_parser import plain
+
+AIRPORT_ISLAND_HINTS = ("phu quoc", "con dao")
+FERRY_ONLY_ISLAND_HINTS = (
+    "ly son",
+    "phu quy",
+    "cat ba",
+    "nam du",
+    "binh ba",
+    "binh hung",
+    "cu lao cham",
+    "co to",
+    "quan lan",
+)
+ISLAND_HINTS = AIRPORT_ISLAND_HINTS + FERRY_ONLY_ISLAND_HINTS
+
+INTERCITY_TRANSPORT_LABELS = {
+    "flight": "máy bay",
+    "train": "tàu hỏa",
+    "bus": "xe khách",
+    "ferry": "tàu cao tốc / phà",
+    "self_drive": "tự lái / đi phượt",
+    "skip": "phương tiện liên tỉnh",
+}
+
+
+def is_island_destination(region: str | None) -> bool:
+    norm = plain(region or "")
+    return any(hint in norm for hint in ISLAND_HINTS)
+
+
+def is_airport_island(region: str | None) -> bool:
+    norm = plain(region or "")
+    return any(hint in norm for hint in AIRPORT_ISLAND_HINTS)
+
+
+def uses_intercity_transfer(prefs: Preferences) -> bool:
+    if plain(prefs.origin) == plain(prefs.region):
+        return False
+    if prefs.intercityTransport == "self_drive":
+        return False
+    if prefs.intercityTransport in {"flight", "train", "bus", "ferry"}:
+        return True
+    if prefs.intercityTransport is None and is_island_destination(prefs.region):
+        return not (prefs.transport and prefs.transport.method == "self")
+    return False
 
 ROAD_FILTER_LABELS = {
     "BUSINESS_NOT_OPERATIONAL": "địa điểm đã đóng cửa hoặc ngừng hoạt động",
@@ -23,7 +69,7 @@ class GeoOrigin:
 class TripRoute:
     origin: TripPoint
     destination: TripPoint
-    distance: TripDistance
+    distance: TripDistance | None
 
 
 def require_maps(settings: Settings):
@@ -60,7 +106,7 @@ class GeoFilter:
         origin = (await self.places.resolve(query, prefs))[0]
         return GeoOrigin(origin.canonicalId, origin.location)
 
-    async def resolve_trip(self, prefs: Preferences) -> TripRoute:
+    async def resolve_trip(self, prefs: Preferences, *, require_road_distance: bool = False) -> TripRoute:
         if self.settings.demo_provider:
             self.demo.validate_context(prefs)
             origin = TripPoint(id=self.demo.origin_id, name=prefs.origin, location=Location(lat=10.7769, lng=106.7009))
@@ -78,7 +124,9 @@ class GeoFilter:
             )
         if origin.id == destination.id:
             source = "fixture" if self.settings.demo_provider else f"{self.settings.map_provider}_routes"
-            distance = TripDistance(distanceMeters=0, durationSeconds=0, source=source)
+            distance: TripDistance | None = TripDistance(distanceMeters=0, durationSeconds=0, source=source)
+        elif not require_road_distance and uses_intercity_transfer(prefs):
+            distance = None
         else:
             matrix = await self.routes.matrix([origin.id], [destination.id], prefs.travelMode, prefs.startAt)
             leg = matrix.get((origin.id, destination.id))
