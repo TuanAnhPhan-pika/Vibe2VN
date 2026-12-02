@@ -8,7 +8,7 @@ QUESTIONS = {
     "origin": ("Bạn xuất phát từ đâu? (ví dụ: TP.HCM, Hà Nội, Đà Nẵng)", ["TP.HCM", "Hà Nội", "Đà Nẵng"]),
     "region": ("Bạn muốn đi đâu chơi? (ví dụ: Đà Lạt, Vũng Tàu, Phú Quốc)", ["Đà Lạt", "Vũng Tàu", "Phú Quốc"]),
     "startAt": ("Bạn dự kiến khởi hành ngày nào?", ["Ngày mai 07:00", "Cuối tuần này 07:00", "Bỏ qua"]),
-    "days": ("Chuyến đi mấy ngày?", ["1 ngày", "2 ngày", "3 ngày", "5 ngày", "7 ngày"]),
+    "days": ("Chuyến đi mấy ngày?", ["1 ngày", "2 ngày", "3 ngày", "5 ngày"]),
     "travelMode": ("Bạn đi bằng phương tiện gì?", ["Ô tô", "Xe máy", "Bỏ qua"]),
     "budgetVnd": ("Ngân sách dự kiến cho cả đoàn khoảng bao nhiêu?", ["2 triệu", "5 triệu", "10 triệu", "Bỏ qua"]),
     "travelers": ("Đoàn mình có bao nhiêu người (có trẻ em hay người lớn tuổi không)?", ["2 người lớn", "4 người lớn", "Bỏ qua"]),

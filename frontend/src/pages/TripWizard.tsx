@@ -349,7 +349,7 @@ export default function TripWizard() {
       startAt: { text: 'Bạn dự kiến khởi hành ngày nào?', chips: ['Ngày mai 07:00', 'Cuối tuần này 07:00'] },
       travelMode: { text: 'Bạn dự định di chuyển bằng phương tiện gì?', chips: ['Ô tô', 'Xe máy', 'Đi bộ'] },
       transport: { text: 'Bạn đi xe theo cách nào?', chips: Object.values(transportName) },
-      days: { text: 'Bạn dự định đi mấy ngày?', chips: ['1 ngày', '2 ngày', '3 ngày', '5 ngày', '7 ngày'] },
+      days: { text: 'Bạn dự định đi mấy ngày?', chips: ['1 ngày', '2 ngày', '3 ngày', '5 ngày'] },
       budgetVnd: { text: 'Ngân sách dự kiến cho cả nhóm khoảng bao nhiêu?', chips: ['2 triệu', '5 triệu', '10 triệu'] },
       travelers: { text: 'Nhóm bạn đi mấy người?', chips: ['1 người', '2 người', '4 người'] },
     }
